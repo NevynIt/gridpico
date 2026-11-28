@@ -12,7 +12,11 @@ The installed read-only volume contains `HOME.HTM`, `INDEX.HTM` (Web APC), `FM.H
 
 Computer MIDI Out 3 remained disconnected in the Pico’s CDC readback with the FM receiver open. Web APC received no periodic LED feedback, so the test ended before a Panel gesture or Keybed note. FM audio was unverified. The private volume was unmounted and its hash rechecked. The readback confirmed unchanged routing and layout.
 
-A fresh physical inventory at 15:46 UTC in the same USB generation again showed no physical APC Panel or LED binding. Live physical Shift+Record remains unverified. The illustrated operator manual is in progress. The installed volume has no manual copy.
+At 15:46 UTC, physical Panel and LED were still unbound. After the operator rebooted the rig and Pi, a fresh inventory at 16:17 UTC found the APC Key 25 mk2 and Circuit Tracks alongside the USB MIDI Interface and MicroFreak. Physical Panel 10 and LED 11 were bound. The physical observer closed without a coordinated press, so Shift+Record remains unverified on this image.
+
+The post-reboot mounted run reproduced the browser result. The FM and Web APC MIDI ports opened, but OUT3 stayed unavailable and the browser received no LED feedback. No Panel gesture, Keybed note or FM audio was verified. Both bench windows closed and the volume unmounted with matching media and routing readbacks.
+
+The [illustrated Pico manual](docs/FINAL_PICO_MANUAL.md) covers mounted access, routing, Audition, both Panic entry points, and recovery. Its screenshots come from the mounted gen33 run. The installed volume has no manual copy.
 
 ## Reproduce the Pico build
 
