@@ -8,7 +8,11 @@ The firmware uses normal Pico7, PIO USB, wide routing, read-only PAT2, the exist
 
 The same Pico completed a no-write BOOTSEL recovery on 2026-11-28 at 15:14:10 UTC and returned at USB generation 33. The 2 MiB flash readback still matched `4e446820eb35d01386be04f81d1e380f175538d33c50a37133f883ffe570632e`. The fresh PIO USB census found the USB MIDI Interface and MicroFreak. Circuit Tracks and the APC did not enumerate, so no physical Panel or LED role was available for a Shift+Record test. The retained downstream control failure could not be attributed to a device.
 
-The installed read-only volume contains `HOME.HTM`, `INDEX.HTM` (Web APC), `FM.HTM`, `DIAG.HTM`, and `VERSION.TXT`. All five file hashes passed through an actual read-only mount. The mounted-browser MIDI and audio check remains open. Computer MIDI Out 3 was unavailable before a browser receiver was attached. The full illustrated operator manual and its conditional on-drive copy are pending final interaction evidence.
+The installed read-only volume contains `HOME.HTM`, `INDEX.HTM` (Web APC), `FM.HTM`, `DIAG.HTM`, and `VERSION.TXT`. All five file hashes passed through an actual read-only mount. On 2026-11-28 the same Pico’s mounted Home, FM and Web APC pages opened in sandboxed Chromium on the directly attached Pi. The stock headless permission request was declined. A temporary automation grant in a disposable file context allowed ordinary Web MIDI with SysEx disabled. FM opened the Pico’s native cable 0 receiver, and Web APC opened the native cable 1 Panel and LED ports.
+
+Computer MIDI Out 3 remained disconnected in the Pico’s CDC readback with the FM receiver open. Web APC received no periodic LED feedback, so the test ended before a Panel gesture or Keybed note. FM audio was unverified. The private volume was unmounted and its hash rechecked. The readback confirmed unchanged routing and layout.
+
+A fresh physical inventory at 15:46 UTC in the same USB generation again showed no physical APC Panel or LED binding. Live physical Shift+Record remains unverified. The illustrated operator manual is in progress. The installed volume has no manual copy.
 
 ## Reproduce the Pico build
 
