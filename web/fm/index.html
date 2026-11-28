@@ -71,6 +71,7 @@
           <div class="actions"><button type="button" id="midi-access">Allow Web MIDI</button></div>
           <label for="web-port">System MIDI input</label>
           <select id="web-port"></select>
+          <p id="pico-midi-guide" hidden>For FM RX, choose the system MIDI input for the first Pico USB pair (Keybed). LED RX uses the second pair (Panel). System names and list order can vary.</p>
         </div>
         <div class="actions">
           <button type="submit" id="connect">Connect</button>
@@ -262,6 +263,7 @@ function showChoice(adapter) {
       "FM Instrument publication could not be verified." : "FM Instrument is not published by this router.";
   }
   byId("web-choice").hidden = !webMidi;
+  byId("pico-midi-guide").hidden = !(webMidi && location.protocol === "file:" && /\/FM\.HTM$/i.test(location.pathname));
   if (webMidi) {
     const selected = webPort.value;
     const available = adapter.listMidiPorts("receive");

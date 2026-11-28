@@ -2486,7 +2486,9 @@ function mountLocalMidi(adapter) {
     } else if (trustedLan) {
       guide.textContent = "This trusted-LAN server provides WebSocket MIDI for Keybed TX, Panel TX and LED RX. To use another trusted-LAN server, open its APC URL in your browser’s address bar.";
     } else if (!providers.includes("websocket")) {
-      guide.textContent = "Choose system MIDI outputs for TX and an input for LED RX.";
+      guide.textContent = location.protocol === "file:" && /\/INDEX\.HTM$/i.test(location.pathname)
+        ? "Pico USB: Keybed TX uses the first pair (Keybed). Panel TX and LED RX use the second pair (Panel). For TX choose system MIDI outputs. For RX choose system MIDI inputs. System names and list order can vary."
+        : "Choose system MIDI outputs for TX and an input for LED RX.";
     } else if (capabilities?.actions.cli === false || adapter.capabilityStatus === "unavailable") {
       guide.textContent = "Choose a transport for each role. Use the suggested router port or enter an authorized port ID.";
     } else {
