@@ -54,6 +54,9 @@ spans notes 48–72, and the fixed press velocity is 96. Octave buttons shift
 the keybed locally. Cancellation, lost pointer capture, Escape and leaving
 the page release held controls.
 
+Click **Shift** to hold it, click the other control, then click **Shift** again
+to release. The computer Shift key is momentary on the connected Panel.
+
 The surface omits the **Knob Ctrl** legend. All eight knobs retain individual
 accessible names. Drag a knob or use its arrow keys to turn it. Knob detents
 and Sustain remain local in the production surface. The pad matrix and MIDI
