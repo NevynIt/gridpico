@@ -20,6 +20,7 @@ APPROVED_VERSIONS = {
     "10357941570542abe48b6073a9791328089db55e16baa2bd9cf821ac554601b0": HTML_NAMES,
     # The same Shift tools with the approved, self-contained Pico manual.
     "6faf14e6e1dab5441445bd2a5fa9ee7de4635dcf323ed81bf6b8d223cf500b07": (*HTML_NAMES, "MANUAL.HTM"),
+    "dee8aeaf7ef5473a24f281fd574216340e87a53e302d86ac9ca26976f4b9d365": (*HTML_NAMES, "MANUAL.HTM"),
 }
 
 

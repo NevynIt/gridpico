@@ -106,9 +106,13 @@ struct gridpico_pico_router {
 #endif
 #ifdef GRIDPICO_PICO_GENERIC_MIDI
     gridpico_revision physical_feedback_generation;
-    bool native_output_ready;
+    bool native_output_ready, native_output_backpressured;
     bool keys_mode, keys_cutover;
     uint8_t apc_placement_first, apc_placement_end;
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+    uint16_t computer_placement_fenced_slots;
+    uint8_t computer_placement_decided;
+#endif
     gridpico_patch_manual_routes manual_routes;
 #if defined(GRIDPICO_PAT2_APPLY_HOST) || defined(GRIDPICO_RP2040_PAT2_BOOT_READ) || \
     defined(GRIDPICO_RP2040_PAT2_LINK_FIXTURE)
@@ -171,10 +175,12 @@ gridpico_result gridpico_pico_router_commit_local_route(
 void gridpico_pico_router_commit_keys_mode(gridpico_pico_router *router, bool keys_mode);
 bool gridpico_pico_router_queue_keys_packet(gridpico_pico_router *router, const gridpico_pico_packet *packet);
 void gridpico_pico_router_set_physical_feedback(gridpico_pico_router *router, gridpico_revision generation);
+void gridpico_pico_router_cancel_audition_owner(gridpico_pico_router *router, gridpico_pico_peer owner);
+/* A held PANEL flight leaves the native binding available for input and routing. */
+void gridpico_pico_router_set_native_backpressure(gridpico_pico_router *router, bool blocked);
 /* Freeze native MIDI OUT for this configuration. Old release debt stays owned.
  * Other current input and output bindings remain active.
  */
-void gridpico_pico_router_cancel_audition_owner(gridpico_pico_router *router, gridpico_pico_peer owner);
 void gridpico_pico_router_retire_native_output(gridpico_pico_router *router);
 /* The caller has fenced the input, checked revision space, and released its Panel role. */
 gridpico_result gridpico_pico_router_renew_managed_input(gridpico_pico_router *router, gridpico_pico_peer peer);

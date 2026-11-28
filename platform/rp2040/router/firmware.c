@@ -2745,6 +2745,7 @@ bool __wrap_midid_xfer_cb(uint8_t root, uint8_t endpoint, xfer_result_t result, 
         native_out.generation == router.generation[GRIDPICO_PICO_WEB] &&
         native_event_state >= NATIVE_EVENT_SEEN;
     const native_out_kind kind = native_out.kind;
+    const bool overdue_panel = kind == NATIVE_OUT_PANEL && router.native_output_backpressured;
     unsigned expected = GRIDPICO_PICO_PACKET_BYTES;
 #ifdef GRIDPICO_RP2040_PANIC_CC123
     if (kind == NATIVE_OUT_PANIC) expected *= native_out.panic_ticket.count;
@@ -2755,6 +2756,7 @@ bool __wrap_midid_xfer_cb(uint8_t root, uint8_t endpoint, xfer_result_t result, 
     if (owned) {
         native_event_state = NATIVE_EVENT_IDLE;
         native_out.kind = NATIVE_OUT_IDLE;
+        if (complete && overdue_panel) native_out_started = false;
     }
     restore_interrupts(irq);
     if (!owned) return handled;
@@ -2776,7 +2778,8 @@ bool __wrap_midid_xfer_cb(uint8_t root, uint8_t endpoint, xfer_result_t result, 
             gridpico_pico_router_retire_native_output(&router);
         }
     } else {
-        gridpico_pico_router_led_complete(&router, GRIDPICO_PICO_WEB, true);
+        if (overdue_panel) gridpico_pico_router_set_native_backpressure(&router, false);
+        gridpico_pico_router_led_complete(&router, GRIDPICO_PICO_WEB, !overdue_panel);
     }
 #else
 #ifdef GRIDPICO_RP2040_KEYS_BENCH
@@ -3172,13 +3175,35 @@ static bool submit_native_packet(const gridpico_pico_packet *packet, native_out_
 #include "panic_cc123.inc"
 #endif
 
+static bool defer_native_panel_deadline(void)
+{
+    if (native_out.kind != NATIVE_OUT_PANEL) return false;
+
+    const uint32_t irq = save_and_disable_interrupts();
+    const bool current = native_epoch_current() && !tud_suspended() && router.native_output_ready &&
+        native_out.generation == router.generation[GRIDPICO_PICO_WEB] &&
+        (usb_hw->sie_status & USB_SIE_STATUS_BUS_RESET_BITS) == 0;
+    const bool armed_busy = current && native_event_state == NATIVE_EVENT_ARMED &&
+        usbd_edpt_busy(DEVICE_ROOT, GRIDPICO_NATIVE_MIDI_IN_EP);
+    const bool overdue = armed_busy && native_endpoint_quiet();
+    /* Let an observed completion settle through the existing IRQ/class
+     * owners. A completion indication does not establish backpressure.
+     */
+    const bool completion_pending = current && native_event_state == NATIVE_EVENT_SEEN &&
+        tud_task_event_ready();
+    restore_interrupts(irq);
+
+    if (overdue) gridpico_pico_router_set_native_backpressure(&router, true);
+    return armed_busy || completion_pending;
+}
+
 static void service_native_midi(void)
 {
     service_native_epoch();
     refresh_keys_attachment();
     if (!native_epoch_current() || !router.attached[GRIDPICO_PICO_WEB]) return;
     const uint64_t now = time_us_64();
-    if (native_out.kind != NATIVE_OUT_IDLE && now >= native_out.deadline) {
+    if (native_out.kind != NATIVE_OUT_IDLE && now >= native_out.deadline && !defer_native_panel_deadline()) {
 #ifdef GRIDPICO_RP2040_PANIC_CC123
         if (native_out.kind == NATIVE_OUT_PANIC) finish_pico_panic(native_out.panic_ticket, false);
 #endif

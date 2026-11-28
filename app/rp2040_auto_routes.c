@@ -20,6 +20,9 @@ static bool state_current(const gridpico_pico_auto_routes *plan)
     const gridpico_pico_router *router = plan->router;
     return !plan->dirty && plan->graph_revision == router->graph.revision &&
            plan->color_revision == router->session.color_revision &&
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+           plan->layout_revision == router->session.apc_layout_revision &&
+#endif
            plan->attachment_epoch == attachment_epoch(router) &&
            memcmp(&plan->manual_routes, &router->manual_routes, sizeof(plan->manual_routes)) == 0;
 }
@@ -57,6 +60,9 @@ static void start_plan(gridpico_pico_auto_routes *plan, const gridpico_local_reg
     plan->attachment_epoch = epoch;
     plan->graph_revision = router->graph.revision;
     plan->color_revision = router->session.color_revision;
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+    plan->layout_revision = router->session.apc_layout_revision;
+#endif
     plan->manual_routes = router->manual_routes;
     plan->blocked_inputs = blocked_inputs;
     plan->blocked_outputs = blocked_outputs;
@@ -106,6 +112,15 @@ static gridpico_auto_route_skip_reason admission_reason(const gridpico_pico_rout
     return 0;
 }
 
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+static bool port_is_placed(const gridpico_port_id *slots, size_t count, gridpico_port_id port)
+{
+    for (size_t slot = 0; slot < count; ++slot)
+        if (slots[slot] == port) return true;
+    return false;
+}
+#endif
+
 static gridpico_auto_route_skip_reason evaluate_pair(gridpico_pico_auto_routes *plan,
                                                       const gridpico_local_graph_state *state,
                                                       uint8_t source_slot, uint8_t destination_slot)
@@ -143,6 +158,15 @@ static gridpico_auto_route_skip_reason evaluate_pair(gridpico_pico_auto_routes *
     if (source->state != GRIDPICO_PATCH_CONNECTED || destination->state != GRIDPICO_PATCH_CONNECTED ||
         lane_blocked(router, source->id, false, plan->blocked_inputs) ||
         lane_blocked(router, destination->id, true, plan->blocked_outputs)) return GRIDPICO_AUTO_SKIP_UNAVAILABLE;
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+    /* Existing desired routes were read above. A new Computer route needs a visible cell. */
+    const gridpico_apc_patch_layout *layout = &router->session.apc_layout;
+    if (state->registry.native_virtual_cable.source == source->id &&
+        (!port_is_placed(layout->rows, GRIDPICO_PATCH_SOURCE_ROWS, source->id) ||
+         !port_is_placed(layout->columns, GRIDPICO_PATCH_DESTINATION_COLUMNS, destination->id))) {
+        return GRIDPICO_AUTO_SKIP_UNAVAILABLE;
+    }
+#endif
     const gridpico_auto_route_skip_reason reason = admission_reason(router, &route);
     if (reason != 0) return reason;
     if (!plan->enable) return GRIDPICO_AUTO_SKIP_UNAVAILABLE;

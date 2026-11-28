@@ -23,6 +23,12 @@ typedef struct {
     unsigned writes;
 } transcript;
 
+#if defined(GRIDPICO_RP2040_MATRIX_CLI)
+#define PANIC_MACHINE_STATUS "panic status -m"
+#else
+#define PANIC_MACHINE_STATUS "panic status"
+#endif
+
 static gridpico_result read_snapshot(void *context, gridpico_patch_snapshot *out)
 {
     (void)context;
@@ -139,10 +145,43 @@ int main(void)
            GRIDPICO_OK);
     assert_bytes(&actual, "FORMAT MACHINE\r\nOK\r\n",
                  sizeof "FORMAT MACHINE\r\nOK\r\n" - 1);
+    reset(&actual);
+    assert(gridpico_cli_execute_line(&cli, "help panic", capture, &actual) == GRIDPICO_OK);
+    const char portable_machine_help[] =
+        "COMMAND panic | panic status -- start CC123 All Notes Off or read its stage\r\n"
+        "OK\r\n";
+    assert_bytes(&actual, portable_machine_help, sizeof portable_machine_help - 1);
+    reset(&actual);
+    assert(gridpico_cli_execute_line(&cli, "format human", capture, &actual) ==
+           GRIDPICO_OK);
+    assert_bytes(&actual, "FORMAT HUMAN\r\nOK\r\n",
+                 sizeof "FORMAT HUMAN\r\nOK\r\n" - 1);
+    reset(&actual);
+    assert(gridpico_cli_execute_line(&cli, "help panic", capture, &actual) == GRIDPICO_OK);
+    const char portable_human_help[] =
+        "Command: panic | panic status -- start CC123 All Notes Off or read its stage\r\n"
+        "Done.\r\n";
+    assert_bytes(&actual, portable_human_help, sizeof portable_human_help - 1);
+    reset(&actual);
+    assert(gridpico_cli_execute_line(&cli, "panic status -m", capture, &actual) ==
+           GRIDPICO_INVALID);
+    assert_bytes(&actual, "Invalid command or arguments.\r\n",
+                 sizeof "Invalid command or arguments.\r\n" - 1);
+    assert(fixture.reads == 0);
+    reset(&actual);
+    assert(gridpico_cli_execute_line(&cli, "format machine", capture, &actual) ==
+           GRIDPICO_OK);
+    assert_bytes(&actual, "FORMAT MACHINE\r\nOK\r\n",
+                 sizeof "FORMAT MACHINE\r\nOK\r\n" - 1);
+    reset(&actual);
+    assert(gridpico_cli_execute_line(&cli, "panic status -m", capture, &actual) ==
+           GRIDPICO_INVALID);
+    assert_bytes(&actual, "ERR INVALID\r\n", sizeof "ERR INVALID\r\n" - 1);
+    assert(fixture.reads == 0);
 #endif
 
     reset(&actual);
-    assert(gridpico_cli_execute_line(&cli, "panic status", capture, &actual) == GRIDPICO_OK);
+    assert(gridpico_cli_execute_line(&cli, PANIC_MACHINE_STATUS, capture, &actual) == GRIDPICO_OK);
     assert(fixture.reads == 1 && fixture.applies == 1);
     assert(actual.writes == 1);
     assert_bytes(&actual, one_row, sizeof one_row - 1);
@@ -162,7 +201,7 @@ int main(void)
             .state = GRIDPICO_PANIC_OUTPUT_UNCONFIRMED,
         };
     }
-    assert(gridpico_cli_execute_line(&cli, "panic status", capture, &actual) == GRIDPICO_OK);
+    assert(gridpico_cli_execute_line(&cli, PANIC_MACHINE_STATUS, capture, &actual) == GRIDPICO_OK);
     assert(fixture.reads == 2 && actual.writes == 1);
     char expected[2048];
     size_t expected_size = 0;
@@ -194,7 +233,7 @@ int main(void)
 
     reset(&actual);
     fixture.read_result = GRIDPICO_UNAVAILABLE;
-    assert(gridpico_cli_execute_line(&cli, "panic status", capture, &actual) ==
+    assert(gridpico_cli_execute_line(&cli, PANIC_MACHINE_STATUS, capture, &actual) ==
            GRIDPICO_UNAVAILABLE);
     assert(fixture.reads == 3);
     assert_bytes(&actual, "ERR UNAVAILABLE\r\n", sizeof "ERR UNAVAILABLE\r\n" - 1);
@@ -202,7 +241,7 @@ int main(void)
     reset(&actual);
     fixture.read_result = GRIDPICO_OK;
     fixture.report.count = GRIDPICO_PATCH_MAX_PORTS + 1;
-    assert(gridpico_cli_execute_line(&cli, "panic status", capture, &actual) ==
+    assert(gridpico_cli_execute_line(&cli, PANIC_MACHINE_STATUS, capture, &actual) ==
            GRIDPICO_INVALID);
     assert(fixture.reads == 4);
     assert_bytes(&actual, "ERR INVALID\r\n", sizeof "ERR INVALID\r\n" - 1);
@@ -236,7 +275,7 @@ int main(void)
                   sizeof "ERR UNAVAILABLE\r\n" - 1);
     assert(fixture.applies == 4 && fixture.reads == 4);
     fixture.read_result = GRIDPICO_OK;
-    feed_cdc_line(&cdc, &cli, "panic status", pending_status,
+    feed_cdc_line(&cdc, &cli, PANIC_MACHINE_STATUS, pending_status,
                   sizeof pending_status - 1);
     assert(fixture.reads == 5 && fixture.applies == 4);
 

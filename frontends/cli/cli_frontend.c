@@ -67,7 +67,6 @@ static bool write_record(gridpico_cli_write_fn write, void *context,
            write_bytes(write, context, "\r\n", 2);
 }
 
-#if !defined(GRIDPICO_RP2040_MATRIX_CLI)
 typedef struct {
     gridpico_cli_frontend *frontend;
     gridpico_cli_write_fn write;
@@ -80,6 +79,7 @@ typedef struct {
     bool overflow;
 } human_reply_writer;
 
+#if !defined(GRIDPICO_RP2040_MATRIX_CLI)
 static const char *human_port_name(const human_reply_writer *writer,
                                    gridpico_port_id id)
 {
@@ -153,6 +153,7 @@ static const char *human_device_name(const human_reply_writer *writer,
     }
     return NULL;
 }
+#endif
 
 static bool human_emit(gridpico_cli_write_fn write, void *context,
                        const char *text)
@@ -160,6 +161,7 @@ static bool human_emit(gridpico_cli_write_fn write, void *context,
     return write_text(write, context, text) && write_bytes(write, context, "\r\n", 2);
 }
 
+#if !defined(GRIDPICO_RP2040_MATRIX_CLI)
 static bool human_render_record(human_reply_writer *writer,
                                 const char *line, size_t length)
 {
@@ -319,6 +321,122 @@ static bool human_render_record(human_reply_writer *writer,
     output[prefix + 2 + length] = '\0';
     return human_emit(writer->write, writer->context, output);
 }
+#else
+static bool human_render_record(human_reply_writer *writer,
+                                const char *line, size_t length)
+{
+    const char *label = "Result";
+    const char *body = line;
+    size_t body_size = length;
+    if (length == 2 && memcmp(line, "OK", 2) == 0)
+        return human_emit(writer->write, writer->context, "Done.");
+    if (length == sizeof("ERR INVALID") - 1 &&
+        memcmp(line, "ERR INVALID", sizeof("ERR INVALID") - 1) == 0)
+        return human_emit(writer->write, writer->context,
+                          "Invalid command or arguments.");
+    if (length == sizeof("ERR CAPACITY") - 1 &&
+        memcmp(line, "ERR CAPACITY", sizeof("ERR CAPACITY") - 1) == 0)
+        return human_emit(writer->write, writer->context,
+                          "Capacity limit: the bounded command or reply is too large.");
+    if (length == sizeof("ERR UNAVAILABLE") - 1 &&
+        memcmp(line, "ERR UNAVAILABLE", sizeof("ERR UNAVAILABLE") - 1) == 0)
+        return human_emit(writer->write, writer->context,
+                          "Unavailable on this session or target; check its current state and retry.");
+    if (length >= sizeof("COMMAND ") - 1 &&
+        memcmp(line, "COMMAND ", sizeof("COMMAND ") - 1) == 0) {
+        const char *detail = line + sizeof("COMMAND ") - 1;
+        if (strncmp(detail, "panic | panic status", sizeof("panic | panic status") - 1) == 0 ||
+            strncmp(detail, "panic status", sizeof("panic status") - 1) == 0) {
+            const char *human_panic = writer->frontend->apply_panic != NULL
+                ? "panic starts the combined Panic action; panic status reads only the CC123 stage."
+                : "panic status reads only the CC123 stage; this binding is read-only.";
+            return human_emit(writer->write, writer->context, human_panic);
+        }
+        if (strncmp(detail, "help [command]", sizeof("help [command]") - 1) == 0)
+            return human_emit(writer->write, writer->context,
+                              "Tip: append ` -m` to a command for Machine records.");
+        label = "Command";
+        body = detail;
+        body_size = length - (sizeof("COMMAND ") - 1);
+    } else if (length >= sizeof("DEVICE ") - 1 &&
+               memcmp(line, "DEVICE ", sizeof("DEVICE ") - 1) == 0) {
+        label = "Device"; body = line + sizeof("DEVICE ") - 1;
+        body_size = length - (sizeof("DEVICE ") - 1);
+    } else if (length >= sizeof("PORT ") - 1 &&
+               memcmp(line, "PORT ", sizeof("PORT ") - 1) == 0) {
+        label = "Port"; body = line + sizeof("PORT ") - 1;
+        body_size = length - (sizeof("PORT ") - 1);
+    } else if (length >= sizeof("STATUS ") - 1 &&
+               memcmp(line, "STATUS ", sizeof("STATUS ") - 1) == 0) {
+        label = "Status"; body = line + sizeof("STATUS ") - 1;
+        body_size = length - (sizeof("STATUS ") - 1);
+    } else if (length >= sizeof("COLOR ") - 1 &&
+               memcmp(line, "COLOR ", sizeof("COLOR ") - 1) == 0) {
+        label = "Color"; body = line + sizeof("COLOR ") - 1;
+        body_size = length - (sizeof("COLOR ") - 1);
+    } else if (length >= sizeof("ROUTING ") - 1 &&
+               memcmp(line, "ROUTING ", sizeof("ROUTING ") - 1) == 0) {
+        label = "Routing"; body = line + sizeof("ROUTING ") - 1;
+        body_size = length - (sizeof("ROUTING ") - 1);
+    } else if (length >= sizeof("ROUTE ") - 1 &&
+               memcmp(line, "ROUTE ", sizeof("ROUTE ") - 1) == 0) {
+        label = "Route"; body = line + sizeof("ROUTE ") - 1;
+        body_size = length - (sizeof("ROUTE ") - 1);
+    } else if (length >= sizeof("BINDING ") - 1 &&
+               memcmp(line, "BINDING ", sizeof("BINDING ") - 1) == 0) {
+        label = "Binding"; body = line + sizeof("BINDING ") - 1;
+        body_size = length - (sizeof("BINDING ") - 1);
+    } else if (length >= sizeof("LOG ") - 1 &&
+               memcmp(line, "LOG ", sizeof("LOG ") - 1) == 0) {
+        label = "Log"; body = line + sizeof("LOG ") - 1;
+        body_size = length - (sizeof("LOG ") - 1);
+    } else if (length >= sizeof("PANIC_STAGE ") - 1 &&
+               memcmp(line, "PANIC_STAGE ", sizeof("PANIC_STAGE ") - 1) == 0) {
+        label = "Panic stage"; body = line + sizeof("PANIC_STAGE ") - 1;
+        body_size = length - (sizeof("PANIC_STAGE ") - 1);
+    } else if (length >= sizeof("PANIC_OUT ") - 1 &&
+               memcmp(line, "PANIC_OUT ", sizeof("PANIC_OUT ") - 1) == 0) {
+        label = "Panic output"; body = line + sizeof("PANIC_OUT ") - 1;
+        body_size = length - (sizeof("PANIC_OUT ") - 1);
+    } else if (length >= sizeof("FORWARDING ") - 1 &&
+               memcmp(line, "FORWARDING ", sizeof("FORWARDING ") - 1) == 0) {
+        label = "Forwarding"; body = line + sizeof("FORWARDING ") - 1;
+        body_size = length - (sizeof("FORWARDING ") - 1);
+    } else if (length >= sizeof("APC ") - 1 &&
+               memcmp(line, "APC ", sizeof("APC ") - 1) == 0) {
+        label = "APC roles"; body = line + sizeof("APC ") - 1;
+        body_size = length - (sizeof("APC ") - 1);
+    } else if (length >= sizeof("TRANSFORM ") - 1 &&
+               memcmp(line, "TRANSFORM ", sizeof("TRANSFORM ") - 1) == 0) {
+        label = "Transform"; body = line + sizeof("TRANSFORM ") - 1;
+        body_size = length - (sizeof("TRANSFORM ") - 1);
+    } else if (length >= sizeof("AUTO_EXPLAIN ") - 1 &&
+               memcmp(line, "AUTO_EXPLAIN ", sizeof("AUTO_EXPLAIN ") - 1) == 0) {
+        label = "Automatic-routing detail"; body = line + sizeof("AUTO_EXPLAIN ") - 1;
+        body_size = length - (sizeof("AUTO_EXPLAIN ") - 1);
+    } else if (length >= sizeof("AUTO_SKIP ") - 1 &&
+               memcmp(line, "AUTO_SKIP ", sizeof("AUTO_SKIP ") - 1) == 0) {
+        label = "Skipped automatic route"; body = line + sizeof("AUTO_SKIP ") - 1;
+        body_size = length - (sizeof("AUTO_SKIP ") - 1);
+    } else if (length >= sizeof("AUTO ") - 1 &&
+               memcmp(line, "AUTO ", sizeof("AUTO ") - 1) == 0) {
+        label = "Automatic routing"; body = line + sizeof("AUTO ") - 1;
+        body_size = length - (sizeof("AUTO ") - 1);
+    } else if (length >= sizeof("COMMAND ") - 1 &&
+               memcmp(line, "COMMAND ", sizeof("COMMAND ") - 1) == 0) {
+        label = "Command"; body = line + sizeof("COMMAND ") - 1;
+        body_size = length - (sizeof("COMMAND ") - 1);
+    } else if (length >= sizeof("ERR ") - 1 &&
+               memcmp(line, "ERR ", sizeof("ERR ") - 1) == 0) {
+        label = "Operation error"; body = line + sizeof("ERR ") - 1;
+        body_size = length - (sizeof("ERR ") - 1);
+    }
+    return write_text(writer->write, writer->context, label) &&
+           write_text(writer->write, writer->context, ": ") &&
+           write_bytes(writer->write, writer->context, body, body_size) &&
+           write_bytes(writer->write, writer->context, "\r\n", 2);
+}
+#endif
 
 static void human_reply_write(void *context, const char *bytes, size_t size)
 {
@@ -349,6 +467,7 @@ static void human_reply_write(void *context, const char *bytes, size_t size)
     }
 }
 
+#if !defined(GRIDPICO_RP2040_MATRIX_CLI)
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -359,6 +478,7 @@ static void human_reply_use_routing_snapshot(
     if (write == human_reply_write && context != NULL)
         ((human_reply_writer *)context)->routing_snapshot = snapshot;
 }
+#endif
 
 #if !defined(GRIDPICO_RP2040_MATRIX_CLI)
 static void human_reply_use_routing_metadata(
@@ -369,8 +489,6 @@ static void human_reply_use_routing_metadata(
         ((human_reply_writer *)context)->routing_metadata = metadata;
 }
 #endif
-#endif
-
 #if defined(GRIDPICO_RP2040_MATRIX_CLI)
 #define CLI_HELP_ENTRY_CAPACITY 15
 #else
@@ -435,9 +553,17 @@ static const cli_help_entry help_forwarding = {
 static const cli_help_entry help_forwarding_readonly = {
     CLI_COMMAND_FORWARDING, "forwarding", "forwarding -- read the master forwarding gate"};
 static const cli_help_entry help_panic = {
+#if defined(GRIDPICO_RP2040_MATRIX_CLI)
+    CLI_COMMAND_PANIC, "panic", "panic | panic status -- start the combined Panic action or read its CC123 stage"};
+#else
     CLI_COMMAND_PANIC, "panic", "panic | panic status -- start CC123 All Notes Off or read its stage"};
+#endif
 static const cli_help_entry help_panic_readonly = {
+#if defined(GRIDPICO_RP2040_MATRIX_CLI)
+    CLI_COMMAND_PANIC, "panic", "panic status -- read only the current CC123 stage"};
+#else
     CLI_COMMAND_PANIC, "panic", "panic status -- read the current CC123 All Notes Off stage"};
+#endif
 #if !defined(GRIDPICO_RP2040_MATRIX_CLI)
 static const cli_help_entry help_panic_sweep = {
     CLI_COMMAND_PANIC, "panic", "panic | panic status | panic sweep status | panic sweep if <cycle> -- start/read CC123 or read/guard the timed Note Off sweep"};
@@ -2468,19 +2594,38 @@ static gridpico_result execute_panic(gridpico_cli_frontend *frontend,
                                    response_emitted);
 #endif
     if (strcmp(line, "panic") == 0) {
-        /* Keep the no-provider path out of the staged-reply frame. */
-        if (frontend->read_panic == NULL || frontend->apply_panic == NULL ||
-            frontend->panic_scratch == NULL) return GRIDPICO_UNAVAILABLE;
 #if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE && \
     defined(PICO_RP2040) && PICO_RP2040 && \
     defined(GRIDPICO_RP2040_MATRIX_CLI) && \
     defined(GRIDPICO_RP2040_PICO7_NORMAL) && \
     !defined(GRIDPICO_RP2040_PROGRAM_CHANGE_BENCH)
-        /* Acceptance is acknowledged by the ordinary executor reply; status
-         * remains available separately through the bounded report formatter. */
-        return frontend->apply_panic(frontend->musical_control_context,
-                                     frontend->panic_scratch);
+        /* Keep the selected target's start reply out of the report formatter. */
+        {
+            const bool human_reply = write == human_reply_write && context != NULL;
+            if (frontend->read_panic == NULL || frontend->apply_panic == NULL ||
+                frontend->panic_scratch == NULL) {
+                if (human_reply) {
+                    const char *reply = error_record(GRIDPICO_UNAVAILABLE);
+                    const human_reply_writer *human = context;
+                    (void)write_record(human->write, human->context, reply, strlen(reply));
+                    *response_emitted = true;
+                }
+                return GRIDPICO_UNAVAILABLE;
+            }
+            const gridpico_result result = frontend->apply_panic(
+                frontend->musical_control_context, frontend->panic_scratch);
+            if (human_reply) {
+                const human_reply_writer *human = context;
+                const char *reply = result == GRIDPICO_OK ? "OK" : error_record(result);
+                (void)write_record(human->write, human->context, reply, strlen(reply));
+                *response_emitted = true;
+            }
+            return result;
+        }
 #else
+        /* Keep the no-provider path out of the staged-reply frame. */
+        if (frontend->read_panic == NULL || frontend->apply_panic == NULL ||
+            frontend->panic_scratch == NULL) return GRIDPICO_UNAVAILABLE;
         const gridpico_result result =
             read_or_start_panic(frontend, true, write, context);
         *response_emitted = result == GRIDPICO_OK;
@@ -3051,23 +3196,40 @@ gridpico_result gridpico_cli_execute_line(gridpico_cli_frontend *frontend,
         frontend->editor_suppress_prompt = true;
         return GRIDPICO_OK;
     }
+#endif
 
     human_reply_writer human = {
         .frontend = frontend,
         .write = write,
         .context = write_context,
     };
-    gridpico_cli_write_fn command_write = frontend->machine_format
-                                              ? write : human_reply_write;
-    void *command_context = frontend->machine_format ? write_context : &human;
+    size_t input_size = 0;
+    while (input_size < GRIDPICO_CLI_LINE_BYTES && line[input_size] != '\0')
+        ++input_size;
+    const bool line_too_long = input_size == GRIDPICO_CLI_LINE_BYTES;
+#if defined(GRIDPICO_RP2040_MATRIX_CLI)
+    bool machine = false;
+    char machine_line[GRIDPICO_CLI_LINE_BYTES];
+    if (!line_too_long && input_size >= 3 && line[input_size - 3] == ' ' &&
+        line[input_size - 2] == '-' && line[input_size - 1] == 'm') {
+        const size_t base_size = input_size - 3;
+        if (base_size != 0 && line[base_size - 1] != ' ') {
+            memcpy(machine_line, line, base_size);
+            machine_line[base_size] = '\0';
+            line = machine_line;
+            machine = true;
+        }
+    }
 #else
-#define command_write write
-#define command_context write_context
+    const bool machine = frontend->machine_format;
 #endif
+    gridpico_cli_write_fn command_write = machine ? write : human_reply_write;
+    void *command_context = machine ? write_context : &human;
     bool asynchronous = false;
     bool response_emitted = false;
     bool inventory = false;
-    gridpico_result result = parse_command(line, &inventory);
+    gridpico_result result = line_too_long ? GRIDPICO_CAPACITY
+                                           : parse_command(line, &inventory);
     if (result == GRIDPICO_OK && inventory) {
         result = write_inventory(frontend, command_write, command_context);
     } else if (result == GRIDPICO_INVALID) {
@@ -3186,12 +3348,7 @@ gridpico_result gridpico_cli_execute_line(gridpico_cli_frontend *frontend,
         }
     }
     if (!asynchronous && !response_emitted) {
-#if defined(GRIDPICO_RP2040_MATRIX_CLI)
-        (void)write_record(write, write_context,
-                           result == GRIDPICO_OK ? "OK" : error_record(result),
-                           strlen(result == GRIDPICO_OK ? "OK" : error_record(result)));
-#else
-        if (frontend->machine_format) {
+        if (machine) {
             (void)write_record(write, write_context,
                                result == GRIDPICO_OK ? "OK" : error_record(result),
                                strlen(result == GRIDPICO_OK ? "OK" : error_record(result)));
@@ -3201,32 +3358,21 @@ gridpico_result gridpico_cli_execute_line(gridpico_cli_frontend *frontend,
             human_reply_write(&human, "\r\n", 2);
         }
     }
-    if (!frontend->machine_format && human.overflow) {
+    if (!machine && human.overflow) {
         (void)human_emit(write, write_context,
                          "Capacity limit: the bounded human-readable reply is too large.");
         return GRIDPICO_CAPACITY;
-#endif
     }
     return result;
 }
 
-#if defined(GRIDPICO_RP2040_MATRIX_CLI)
-#undef command_write
-#undef command_context
-#endif
-
-#if defined(GRIDPICO_RP2040_MATRIX_CLI)
 static void terminal_write_char(EmbeddedCli *cli, char c)
 {
     gridpico_cli_frontend *frontend = cli->appContext;
-    if (frontend->terminal_write != NULL) {
+#if defined(GRIDPICO_RP2040_MATRIX_CLI)
+    if (frontend->terminal_write != NULL)
         frontend->terminal_write(frontend->terminal_write_context, &c, 1);
-    }
-}
 #else
-static void terminal_write_char(EmbeddedCli *cli, char c)
-{
-    gridpico_cli_frontend *frontend = cli->appContext;
     EmbeddedCliImpl *implementation = (EmbeddedCliImpl *)cli->_impl;
     const char *line = implementation->cmdBuffer;
     const size_t line_size = implementation->cmdSize;
@@ -3285,23 +3431,20 @@ static void terminal_write_char(EmbeddedCli *cli, char c)
                                  frontend->editor_prefix_size);
         frontend->editor_prefix_size = 0;
     }
-    if (frontend->terminal_write != NULL) {
+    if (frontend->terminal_write != NULL)
         frontend->terminal_write(frontend->terminal_write_context, &c, 1);
-    }
-}
 #endif
+}
 
 static void terminal_response(void *context, const char *bytes, size_t size)
 {
     EmbeddedCli *cli = context;
-#if !defined(GRIDPICO_RP2040_MATRIX_CLI)
-    gridpico_cli_frontend *frontend = cli->appContext;
-#endif
 #if defined(GRIDPICO_RP2040_MATRIX_CLI)
     for (size_t i = 0; i < size; ++i) {
         terminal_write_char(cli, bytes[i]);
     }
 #else
+    gridpico_cli_frontend *frontend = cli->appContext;
     if (frontend->terminal_write != NULL)
         frontend->terminal_write(frontend->terminal_write_context, bytes, size);
 #endif

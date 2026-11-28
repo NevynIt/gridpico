@@ -57,6 +57,7 @@ static bool resolve_pico_panic(gridpico_port_id id, gridpico_pico_panic_path *ou
         const gridpico_connection output = {id, graph->ports[i].generation};
         if (id == graph->native_virtual_cable.destination) {
             if (!native_epoch_current() || tud_suspended() || !router.native_output_ready ||
+                router.native_output_backpressured ||
                 !router.attached[GRIDPICO_PICO_WEB] ||
                 output.generation != router.generation[GRIDPICO_PICO_WEB]) return false;
             *out = (gridpico_pico_panic_path){

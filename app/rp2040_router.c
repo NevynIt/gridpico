@@ -8,6 +8,9 @@
 
 #ifdef GRIDPICO_PICO_GENERIC_MIDI
 enum { WEB_KEYS = 2, WEB_EXPORT = 3, AUDITION_KEYS = 5 };
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+enum { COMPUTER_ROW = 1, COMPUTER_COLUMN = 2, COMPUTER_PLACEMENT = COMPUTER_ROW | COMPUTER_COLUMN };
+#endif
 #else
 enum {
     APC_KEYS = 1,
@@ -157,7 +160,10 @@ static gridpico_result deliver_note(void *context, const gridpico_note_delivery 
         return GRIDPICO_UNAVAILABLE;
     }
 #ifdef GRIDPICO_PICO_GENERIC_MIDI
-    if (peer == GRIDPICO_PICO_WEB && (router->keys_mode || router->keys_cutover)) return GRIDPICO_UNAVAILABLE;
+    if (peer == GRIDPICO_PICO_WEB &&
+        (router->keys_mode || router->keys_cutover || router->native_output_backpressured)) {
+        return GRIDPICO_UNAVAILABLE;
+    }
 #endif
     gridpico_pico_queue *queue = &router->notes[note_queue_index(peer)];
     const gridpico_note note = delivery->note;
@@ -290,6 +296,9 @@ static gridpico_result audition_request(void *context, gridpico_port_id destinat
 #endif
     const gridpico_pico_peer sink = output_peer(router, destination);
     if (sink == GRIDPICO_PICO_PEERS) return GRIDPICO_INVALID;
+#ifdef GRIDPICO_PICO_GENERIC_MIDI
+    if (sink == GRIDPICO_PICO_WEB && router->native_output_backpressured) return GRIDPICO_UNAVAILABLE;
+#endif
     if (audition->destination != 0 || audition->source_generation == UINT32_MAX ||
         !router->attached[panel->peer] || !router->attached[sink]) return GRIDPICO_UNAVAILABLE;
     const gridpico_local_route_request request = audition_route(destination, true);
@@ -330,6 +339,9 @@ static void advance_audition(gridpico_pico_router *router)
 {
     gridpico_pico_audition *audition = &router->audition;
     if (audition->destination == 0 || audition->stopping || router->now_us < audition->due_us) return;
+#ifdef GRIDPICO_PICO_GENERIC_MIDI
+    if (audition->destination == WEB_EXPORT && router->native_output_backpressured) return;
+#endif
     if (!audition_target_current(router)) {
         cancel_audition(router);
         return;
@@ -449,6 +461,17 @@ static gridpico_port_id pat2_panel_slot(const gridpico_pico_router *router, size
         ? router->session.apc_layout.columns[slot - GRIDPICO_PATCH_SOURCE_ROWS] : 0;
 }
 
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+static void hold_computer_placement(gridpico_pico_router *router, size_t slot,
+                                    gridpico_port_id previous, gridpico_port_id next)
+{
+    if (router->computer_placement_decided == COMPUTER_PLACEMENT || slot >= GRIDPICO_PICO_PAT2_SLOTS) return;
+    router->computer_placement_fenced_slots |= (uint16_t)(1u << slot);
+    if (previous == WEB_KEYS || next == WEB_KEYS) router->computer_placement_decided |= COMPUTER_ROW;
+    if (previous == WEB_EXPORT || next == WEB_EXPORT) router->computer_placement_decided |= COMPUTER_COLUMN;
+}
+#endif
+
 static gridpico_result assign_pat2_panel(void *context, gridpico_revision revision,
                                         gridpico_patch_direction axis, uint8_t slot, gridpico_port_id port)
 {
@@ -464,6 +487,9 @@ static gridpico_result assign_pat2_panel(void *context, gridpico_revision revisi
     if (result == GRIDPICO_OK) {
         if (reserved && router->session.apc_layout_revision == revision) ++router->session.apc_layout_revision;
         gridpico_pico_pat2_own_slot(router, position, previous, port);
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+        hold_computer_placement(router, position, previous, port);
+#endif
     }
     return result;
 }
@@ -486,6 +512,10 @@ static gridpico_result move_pat2_panel(void *context, gridpico_revision revision
         if (reserved && router->session.apc_layout_revision == revision) ++router->session.apc_layout_revision;
         gridpico_pico_pat2_own_slot(router, left, a, b);
         gridpico_pico_pat2_own_slot(router, right, b, a);
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+        hold_computer_placement(router, left, a, b);
+        hold_computer_placement(router, right, b, a);
+#endif
     }
     return result;
 }
@@ -568,7 +598,8 @@ bool gridpico_pico_router_queue_keys_packet(gridpico_pico_router *router, const 
 #ifdef GRIDPICO_RP2040_PANIC_CC123
     if (router->panic_suspended) return false;
 #endif
-    if (!router->keys_mode || router->keys_cutover || !router->native_output_ready) return false;
+    if (!router->keys_mode || router->keys_cutover || !router->native_output_ready ||
+        router->native_output_backpressured) return false;
     gridpico_pico_queue *queue = &router->notes[note_queue_index(GRIDPICO_PICO_WEB)];
     if (queue->count == GRIDPICO_PICO_QUEUE_SIZE) return false;
     const size_t tail = (queue->head + queue->count) % GRIDPICO_PICO_QUEUE_SIZE;
@@ -710,15 +741,15 @@ static bool placement_withheld(const gridpico_pico_router *router, const gridpic
 }
 
 static bool place_in_first_free(const gridpico_pico_router *router, gridpico_port_id *positions,
-                                size_t count, size_t offset, gridpico_port_id port)
+                                size_t count, size_t offset, gridpico_port_id port, uint16_t fenced)
 {
 #if !defined(GRIDPICO_PAT2_APPLY_HOST) && !defined(GRIDPICO_RP2040_PAT2_BOOT_READ)
     (void)router;
-    (void)offset;
 #endif
     size_t free = count;
     for (size_t slot = 0; slot < count; ++slot) {
         if (positions[slot] == port) return false;
+        if ((fenced & (1u << (offset + slot))) != 0) continue;
 #if defined(GRIDPICO_PAT2_APPLY_HOST) || defined(GRIDPICO_RP2040_PAT2_BOOT_READ)
         if (gridpico_pico_pat2_placement_blocked(router, offset + slot)) continue;
 #endif
@@ -733,7 +764,13 @@ gridpico_result gridpico_pico_router_place_discovered(
     gridpico_pico_router *router, gridpico_revision graph_revision, gridpico_revision layout_revision,
     uint32_t blocked_inputs, uint32_t blocked_outputs)
 {
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+    const bool place_computer = router->attached[GRIDPICO_PICO_WEB] &&
+        router->computer_placement_decided != COMPUTER_PLACEMENT;
+    if (router->apc_placement_end == 0 && !place_computer) return GRIDPICO_OK;
+#else
     if (router->apc_placement_end == 0) return GRIDPICO_OK;
+#endif
     gridpico_patch_session *session = &router->session;
     if (layout_revision == 0 || layout_revision != session->apc_layout_revision ||
         graph_revision != router->graph.revision) return GRIDPICO_UNAVAILABLE;
@@ -746,10 +783,23 @@ gridpico_result gridpico_pico_router_place_discovered(
             router->graph.port_capabilities[slot] != GRIDPICO_LOCAL_PORT_MANAGED) continue;
         const bool input = port->direction == GRIDPICO_PATCH_INPUT;
         if (placement_withheld(router, port, input ? blocked_inputs : blocked_outputs)) continue;
-        edits += input ? place_in_first_free(router, layout.rows, GRIDPICO_PATCH_SOURCE_ROWS, 0, port->id)
+        edits += input ? place_in_first_free(router, layout.rows, GRIDPICO_PATCH_SOURCE_ROWS, 0, port->id, 0)
                        : place_in_first_free(router, layout.columns, GRIDPICO_PATCH_DESTINATION_COLUMNS,
-                                             GRIDPICO_PATCH_SOURCE_ROWS, port->id);
+                                             GRIDPICO_PATCH_SOURCE_ROWS, port->id, 0);
     }
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+    if (place_computer) {
+        /* Give the ordinary post-role/PAT2 placements their existing priority. */
+        const uint16_t fenced = router->computer_placement_fenced_slots;
+        if (!(router->computer_placement_decided & COMPUTER_ROW)) {
+            edits += place_in_first_free(router, layout.rows, GRIDPICO_PATCH_SOURCE_ROWS, 0, WEB_KEYS, fenced);
+        }
+        if (!(router->computer_placement_decided & COMPUTER_COLUMN)) {
+            edits += place_in_first_free(router, layout.columns, GRIDPICO_PATCH_DESTINATION_COLUMNS,
+                                         GRIDPICO_PATCH_SOURCE_ROWS, WEB_EXPORT, fenced);
+        }
+    }
+#endif
 
     /* Preflight both axes and revision room before the first serialized Assign. */
     gridpico_result result = GRIDPICO_OK;
@@ -769,6 +819,9 @@ gridpico_result gridpico_pico_router_place_discovered(
             if (result != GRIDPICO_OK) return result;
         }
     }
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+    if (place_computer) router->computer_placement_decided = COMPUTER_PLACEMENT;
+#endif
     /* Withheld control lanes and overflow remain outside the first window. */
     router->apc_placement_end = 0;
     refresh_panels(router);
@@ -1378,8 +1431,28 @@ void gridpico_pico_router_cancel_audition_owner(gridpico_pico_router *router, gr
     if (router->audition.owner == owner) cancel_audition(router);
 }
 
+void gridpico_pico_router_set_native_backpressure(gridpico_pico_router *router, bool blocked)
+{
+    if (router->native_output_backpressured == blocked) return;
+    router->native_output_backpressured = blocked;
+    if (blocked) {
+        /* PANEL owns EP83, so every waiting note is unissued. */
+        gridpico_pico_queue *queue = &router->notes[note_queue_index(GRIDPICO_PICO_WEB)];
+        queue->head = queue->count = 0;
+        return;
+    }
+#ifdef GRIDPICO_RP2040_PATCHBAY_BENCH
+    /* Retire the suspended phrase before any new native work can run. */
+    if (router->audition.destination == WEB_EXPORT) cancel_audition(router);
+    if (!router->keys_mode && !router->keys_cutover) {
+        gridpico_apc_physical_refresh(&router->panels[GRIDPICO_PICO_WEB].frontend, router->now_us / 1000);
+    }
+#endif
+}
+
 void gridpico_pico_router_retire_native_output(gridpico_pico_router *router)
 {
+    router->native_output_backpressured = false;
     if (!router->native_output_ready) return;
     router->native_output_ready = false;
     gridpico_pico_queue *queue = &router->notes[note_queue_index(GRIDPICO_PICO_WEB)];

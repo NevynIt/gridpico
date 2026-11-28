@@ -9,6 +9,9 @@ typedef struct {
     gridpico_pico_router *router;
     gridpico_local_routing_snapshot *routing_scratch;
     gridpico_revision graph_revision, color_revision, routing_revision;
+#ifdef GRIDPICO_RP2040_PICO7_NORMAL
+    gridpico_revision layout_revision;
+#endif
     uint64_t attachment_epoch;
     gridpico_patch_manual_routes manual_routes;
     gridpico_auto_route_summary summary;
