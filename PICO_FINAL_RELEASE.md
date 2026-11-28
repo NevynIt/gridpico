@@ -16,7 +16,9 @@ At 15:46 UTC, physical Panel and LED were still unbound. After the operator rebo
 
 A later read-only observer captured a fresh CC123 job at 16:26:59.525 UTC. It recorded all 16 USB transport completions on each of four outputs, MicroFreak, USB MIDI Interface, APC musical output, and Circuit Tracks. The retained USB trace corroborated the final four channels on each output. The observer sent no CDC Panic command. The operator reported several physical Panic presses around the observation without a clock. The trace did not retain Shift or Record edges, so no individual press was matched to the completion time. That capture did not measure receiver sound.
 
-In a separate hands-on check, the operator heard a note start, switched its route Off, and heard the sound continue after Note Off. The operator then invoked physical Panic and reported that the sound stopped. This is an operator-observed audible result. No exact clock time, raw button trace, synth model, or audio recording accompanies it.
+In a separate hands-on check on Circuit Tracks, the operator heard a note start, switched its route Off, and heard the sound continue after Note Off. Physical Panic then stopped that sound. The operator reported that MicroFreak continued sounding after CC123. These are listening observations without an exact clock time, raw button trace, or audio recording.
+
+A one-time bench recovery sent explicit Note Off for every key on all 16 channels to MicroFreak alone. All 2,048 packets had matching USB completions. The owner restored and verified the original route set, placements, roles, and Auto reasons. This recovery was driven from the host. The installed Panic action sends CC123.
 
 The post-reboot mounted run reproduced the browser result. The FM and Web APC MIDI ports opened, but OUT3 stayed unavailable and the browser received no LED feedback. No Panel gesture, Keybed note or FM audio was verified. Both bench windows closed and the volume unmounted with matching media and routing readbacks.
 
