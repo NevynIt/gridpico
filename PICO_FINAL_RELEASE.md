@@ -2,7 +2,7 @@
 
 This branch preserves the exact firmware source for UF2 `a56bcafdc693820a2bdb9ed62c874f29897823b82100be9dec503b4f07294aa7`. The 260-file source snapshot at `05e3e543f4bb046be8111744e2a03c30a561d44e` matches the [qualified source manifest](release/pico-final/source-inputs.sha256). Main remains the portable development history. The source snapshot includes the earlier Pico interface and status light code used to produce this image.
 
-The firmware uses normal Pico7, PIO USB, wide routing, read-only PAT2, the existing CDC CLI, physical APC and CDC CC123, and the read-only MSC asset drive. The exact image passed independent static audit and was installed on the DEV Pico on 2026-11-28 at 12:18:01 UTC. Physical flash readback, no-write BOOTSEL return, and the read-only FAT mount with all five file hashes passed. Real mounted-browser MIDI and FM audio and physical Shift+Record remain separate acceptance checks. The [artifact manifest](release/pico-final/artifacts.sha256) identifies the tested binary and the original recovered ELF. This source branch contains no firmware binaries.
+The firmware uses normal Pico7, PIO USB, wide routing, read-only PAT2, the existing CDC CLI, physical APC and CDC CC123, and the read-only MSC asset drive. The exact image passed independent static audit and was installed on the DEV Pico on 2026-11-28 at 12:18:01 UTC. Physical flash readback, no-write BOOTSEL return, and the read-only FAT mount with all five file hashes passed. Mounted-browser MIDI delivery and FM audio remain open. The physical Panic transport result is recorded below. The [artifact manifest](release/pico-final/artifacts.sha256) identifies the tested binary and the original recovered ELF. This source branch contains no firmware binaries.
 
 ## DEV closeout status
 
@@ -12,7 +12,9 @@ The installed read-only volume contains `HOME.HTM`, `INDEX.HTM` (Web APC), `FM.H
 
 Computer MIDI Out 3 remained disconnected in the Pico’s CDC readback with the FM receiver open. Web APC received no periodic LED feedback, so the test ended before a Panel gesture or Keybed note. FM audio was unverified. The private volume was unmounted and its hash rechecked. The readback confirmed unchanged routing and layout.
 
-At 15:46 UTC, physical Panel and LED were still unbound. After the operator rebooted the rig and Pi, a fresh inventory at 16:17 UTC found the APC Key 25 mk2 and Circuit Tracks alongside the USB MIDI Interface and MicroFreak. Physical Panel 10 and LED 11 were bound. The physical observer closed without a coordinated press, so Shift+Record remains unverified on this image.
+At 15:46 UTC, physical Panel and LED were still unbound. After the operator rebooted the rig and Pi, a fresh inventory at 16:17 UTC found the APC Key 25 mk2 and Circuit Tracks alongside the USB MIDI Interface and MicroFreak. Physical Panel 10 and LED 11 were bound. The initial physical observer closed before a press was coordinated.
+
+A later read-only observer captured a fresh CC123 job at 16:26:59.525 UTC. It recorded all 16 USB transport completions on each of four outputs, MicroFreak, USB MIDI Interface, APC musical output, and Circuit Tracks. The retained USB trace corroborated the final four channels on each output. The observer sent no CDC Panic command. The operator reported several physical Panic presses around the observation without a clock. The trace did not retain Shift or Record edges, so no individual press was matched to the completion time. Receiver response and audible silence were unverified.
 
 The post-reboot mounted run reproduced the browser result. The FM and Web APC MIDI ports opened, but OUT3 stayed unavailable and the browser received no LED feedback. No Panel gesture, Keybed note or FM audio was verified. Both bench windows closed and the volume unmounted with matching media and routing readbacks.
 
