@@ -14,18 +14,27 @@ LABEL = b"GRIDPICO   "
 VOLUME_ID = 0x4E742426
 DOS_DATE = (20 << 9) | (1 << 5) | 1  # 2000-01-01
 HTML_NAMES = ("HOME.HTM", "INDEX.HTM", "DIAG.HTM", "FM.HTM")
-VERSION_SHA = "a6c5b1c68f1cd16735b2752cf3f17ac86d88a6ce4122961979f1b30005144ab5"
+APPROVED_VERSIONS = {
+    # Retained 4e74242 media and 4e74242 with published Shift eeac09d9.
+    "a6c5b1c68f1cd16735b2752cf3f17ac86d88a6ce4122961979f1b30005144ab5": HTML_NAMES,
+    "10357941570542abe48b6073a9791328089db55e16baa2bd9cf821ac554601b0": HTML_NAMES,
+    # The same Shift tools with the approved, self-contained Pico manual.
+    "6faf14e6e1dab5441445bd2a5fa9ee7de4635dcf323ed81bf6b8d223cf500b07": (*HTML_NAMES, "MANUAL.HTM"),
+}
 
 
 def load_assets(stage):
     version = (stage / "VERSION.TXT").read_bytes()
-    if hashlib.sha256(version).hexdigest() != VERSION_SHA:
-        raise ValueError("VERSION.TXT does not match published 4e74242 assets")
+    names = APPROVED_VERSIONS.get(hashlib.sha256(version).hexdigest())
+    if names is None:
+        raise ValueError("VERSION.TXT does not match an approved offline bundle")
     records = version.decode("ascii").splitlines()[2:]
-    if len(records) != len(HTML_NAMES):
-        raise ValueError("VERSION.TXT does not list the four pinned pages")
+    if len(records) != len(names):
+        raise ValueError("VERSION.TXT does not list the pinned pages")
+    if "MANUAL.HTM" not in names and (stage / "MANUAL.HTM").exists():
+        raise ValueError("MANUAL.HTM is not part of the approved bundle")
     assets = {}
-    for name, line in zip(HTML_NAMES, records):
+    for name, line in zip(names, records):
         algorithm, filename, expected = line.split()
         if (algorithm, filename) != ("sha256", name):
             raise ValueError(f"Missing pinned SHA-256 record for {name}")

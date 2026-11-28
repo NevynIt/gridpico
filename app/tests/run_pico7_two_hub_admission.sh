@@ -44,8 +44,8 @@ Path(sys.argv[1]).write_text("\n".join([
     span("void tuh_umount_cb(", "\n#endif\n\n#ifdef GRIDPICO_PICO_GENERIC_MIDI\nstatic uint8_t endpoint_cables("),
     span("static uint8_t endpoint_cables(", "\n#endif"),
     span("void tuh_midi_descriptor_cb(", "#ifdef GRIDPICO_RP2040_HCD_TRACE\nbool __real_midih_xfer_cb("),
-    span("static bool current_musical_flight(", "\n#else\nbool __wrap_midih_xfer_cb("),
-    span("static bool submit_host_packet(", "\n#else\nvoid tuh_midi_tx_cb("),
+    span("static bool current_host_musical_owner(", "\n#else\nbool __wrap_midih_xfer_cb("),
+    span("static bool host_out_current(", "\n#else\nvoid tuh_midi_tx_cb("),
     span("static void receive(gridpico_pico_peer", "#ifdef GRIDPICO_PICO_GENERIC_MIDI\nstatic void service_host"),
     # Only the loop/USB FIFO seam is supplied by the host. The demux body
     # comes verbatim from the production host foreground loop.

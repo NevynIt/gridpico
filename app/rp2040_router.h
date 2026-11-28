@@ -135,6 +135,9 @@ struct gridpico_pico_router {
     bool attached[GRIDPICO_PICO_PEERS];
     uint32_t generation[GRIDPICO_PICO_PEERS];
     gridpico_pico_queue notes[GRIDPICO_PICO_PEERS - 1];
+#ifdef GRIDPICO_RP2040_PANIC_CC123
+    bool panic_suspended;
+#endif
 #ifndef GRIDPICO_RP2040_PATCHBAY_BENCH
     gridpico_pico_packet led;
     bool led_pending[2];
@@ -204,6 +207,9 @@ bool gridpico_pico_router_can_program_change(
 const gridpico_pico_packet *gridpico_pico_router_note(
     const gridpico_pico_router *router, gridpico_pico_peer peer);
 void gridpico_pico_router_note_sent(gridpico_pico_router *router, gridpico_pico_peer peer);
+#ifdef GRIDPICO_RP2040_PANIC_CC123
+void gridpico_pico_router_panic_suspend(gridpico_pico_router *router, uint32_t issued_peers);
+#endif
 const gridpico_pico_packet *gridpico_pico_router_led(
     const gridpico_pico_router *router, gridpico_pico_peer peer);
 void gridpico_pico_router_led_sent(gridpico_pico_router *router, gridpico_pico_peer peer);

@@ -147,6 +147,9 @@ static gridpico_pico_peer output_peer(const gridpico_pico_router *router, gridpi
 static gridpico_result deliver_note(void *context, const gridpico_note_delivery *delivery)
 {
     gridpico_pico_router *router = context;
+#ifdef GRIDPICO_RP2040_PANIC_CC123
+    if (router->panic_suspended) return GRIDPICO_UNAVAILABLE;
+#endif
     const gridpico_connection destination = delivery->destination;
     const gridpico_pico_peer peer = output_peer(router, destination.endpoint);
     if (peer == GRIDPICO_PICO_PEERS || !router->attached[peer] ||
@@ -282,6 +285,9 @@ static gridpico_result audition_request(void *context, gridpico_port_id destinat
         cancel_audition(router);
         return GRIDPICO_OK;
     }
+#ifdef GRIDPICO_RP2040_PANIC_CC123
+    if (router->panic_suspended) return GRIDPICO_UNAVAILABLE;
+#endif
     const gridpico_pico_peer sink = output_peer(router, destination);
     if (sink == GRIDPICO_PICO_PEERS) return GRIDPICO_INVALID;
     if (audition->destination != 0 || audition->source_generation == UINT32_MAX ||
@@ -305,6 +311,20 @@ static gridpico_result audition_request(void *context, gridpico_port_id destinat
     if (result != GRIDPICO_OK) cancel_audition(router);
     return result;
 }
+
+#ifdef GRIDPICO_RP2040_PANIC_CC123
+void gridpico_pico_router_panic_suspend(gridpico_pico_router *router, uint32_t issued_peers)
+{
+    _Static_assert(GRIDPICO_PICO_PEERS <= 32, "Panic peer mask covers every ordinary queue");
+    router->panic_suspended = true;
+    for (gridpico_pico_peer peer = GRIDPICO_PICO_WEB; peer < GRIDPICO_PICO_PEERS; ++peer) {
+        gridpico_pico_queue *queue = &router->notes[note_queue_index(peer)];
+        /* An accepted ordinary transfer still settles against this exact head. */
+        queue->count = queue->count != 0 && (issued_peers & (UINT32_C(1) << peer)) != 0;
+    }
+    cancel_audition(router);
+}
+#endif
 
 static void advance_audition(gridpico_pico_router *router)
 {
@@ -545,6 +565,9 @@ void gridpico_pico_router_commit_keys_mode(gridpico_pico_router *router, bool ke
 
 bool gridpico_pico_router_queue_keys_packet(gridpico_pico_router *router, const gridpico_pico_packet *packet)
 {
+#ifdef GRIDPICO_RP2040_PANIC_CC123
+    if (router->panic_suspended) return false;
+#endif
     if (!router->keys_mode || router->keys_cutover || !router->native_output_ready) return false;
     gridpico_pico_queue *queue = &router->notes[note_queue_index(GRIDPICO_PICO_WEB)];
     if (queue->count == GRIDPICO_PICO_QUEUE_SIZE) return false;
@@ -1504,6 +1527,9 @@ gridpico_result gridpico_pico_router_receive(
         return gridpico_apc_frontend_receive(&router->panels[peer], &message);
 #endif
     }
+#ifdef GRIDPICO_RP2040_PANIC_CC123
+    if (router->panic_suspended) return GRIDPICO_UNAVAILABLE;
+#endif
     const gridpico_ingress_note note = {
 #ifdef GRIDPICO_RP2040_KEYS_BENCH
         .source = {managed_inputs[peer == GRIDPICO_PICO_APC ? 0u : cable == 0 ? 1u : 2u],
