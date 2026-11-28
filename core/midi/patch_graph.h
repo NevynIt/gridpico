@@ -3,6 +3,11 @@
 
 #include "api/local_router.h"
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+_Static_assert(GRIDPICO_PATCH_MAX_DEVICES == 9 && GRIDPICO_PATCH_MAX_PORTS == 19 &&
+               GRIDPICO_PATCH_MAX_BRANCHES == 24, "Pico25 fixture requires retained Pico7 geometry");
+#endif
+
 typedef struct {
     uint32_t generation;
     bool apc_led_reserved;
@@ -33,6 +38,10 @@ typedef struct {
     size_t branch_limit;
     /* The paired live/staging Graph address. Zero outside a preparation. */
     uintptr_t route_shadow_peer;
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    uint32_t desired[GRIDPICO_PATCH_MAX_PORTS];
+    bool pico25_fixture;
+#endif
 } gridpico_patch_graph;
 
 enum { GRIDPICO_PATCH_GRAPH_ROUTE_PAGE_RECORDS = 8 };
@@ -88,6 +97,17 @@ gridpico_result gridpico_patch_graph_init_local_managed_storage(
     gridpico_patch_graph *graph, const gridpico_local_registry *registry,
     const gridpico_local_profile *profile, gridpico_deliver_note_fn deliver_note,
     gridpico_local_deliver_raw_fn deliver_raw, void *delivery_context);
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+/* The host fixture uses append-stable Managed identities and one bit per pair. */
+gridpico_result gridpico_patch_graph_init_local_pico25_fixture(
+    gridpico_patch_graph *graph, const gridpico_local_registry *registry,
+    const gridpico_local_profile *profile, gridpico_deliver_note_fn deliver_note,
+    gridpico_local_deliver_raw_fn deliver_raw, void *delivery_context);
+/* Registry only, in raw slot order. This copy is available at revision zero
+ * and carries no revision or continuation authority. */
+gridpico_result gridpico_patch_graph_copy_local_registry(
+    const gridpico_patch_graph *graph, gridpico_local_registry *out);
+#endif
 gridpico_result gridpico_patch_graph_append_managed_device(
     gridpico_patch_graph *graph, const gridpico_patch_device *device,
     const gridpico_patch_port *ports, size_t port_count);

@@ -87,6 +87,11 @@ static bool port_accepts(const gridpico_patch_graph *graph, size_t index,
         return graph->inventory.ports[index].patch_eligible &&
                (graph->deliver_raw == NULL || graph->port_capabilities[index] == GRIDPICO_LOCAL_PORT_MANAGED);
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        return false;
+    }
+#endif
     return mode == GRIDPICO_LOCAL_RAW && graph->deliver_raw != NULL &&
            graph->port_capabilities[index] == GRIDPICO_LOCAL_PORT_RAW;
 }
@@ -165,6 +170,42 @@ static void aggregate_devices(gridpico_patch_inventory *inventory)
     }
 }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+static uint32_t pico25_slot_bit(size_t slot)
+{
+    return UINT32_C(1) << slot;
+}
+
+static bool pico25_enabled(const gridpico_patch_graph *graph, size_t source, size_t destination)
+{
+    return (graph->desired[source] & pico25_slot_bit(destination)) != 0;
+}
+
+static gridpico_patch_graph_branch pico25_branch(size_t source, size_t destination)
+{
+    return (gridpico_patch_graph_branch){
+        .source = source, .destination = destination, .mode = GRIDPICO_LOCAL_MANAGED, .enabled = true,
+    };
+}
+
+static bool pico25_next_branch(const gridpico_patch_graph *graph, size_t *cursor,
+                               gridpico_patch_graph_branch *out)
+{
+    const size_t width = GRIDPICO_PATCH_MAX_PORTS;
+    const size_t ports = graph->inventory.port_count;
+    while (*cursor < ports * width) {
+        const size_t source = *cursor / width;
+        const size_t destination = *cursor % width;
+        ++*cursor;
+        if (destination < ports && pico25_enabled(graph, source, destination)) {
+            *out = pico25_branch(source, destination);
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 gridpico_result gridpico_patch_graph_set_apc_led_reserved(
     gridpico_patch_graph *graph, gridpico_port_id output, bool reserved)
 {
@@ -189,6 +230,15 @@ gridpico_result gridpico_patch_graph_set_apc_led_reserved(
         return GRIDPICO_OK;
     }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (reserved && graph->pico25_fixture) {
+        for (size_t i = 0; i < graph->inventory.port_count; ++i) {
+            if (pico25_enabled(graph, i, index)) {
+                return GRIDPICO_UNAVAILABLE;
+            }
+        }
+    } else
+#endif
     if (reserved) {
         for (size_t i = 0; i < graph->branch_limit; ++i) {
             if (graph->branches[i].enabled && graph->branches[i].destination == index) {
@@ -231,6 +281,13 @@ gridpico_result gridpico_patch_graph_set_apc_panel_reserved(
         return GRIDPICO_OK;
     }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (reserved && graph->pico25_fixture) {
+        if (graph->desired[index] != 0) {
+            return GRIDPICO_UNAVAILABLE;
+        }
+    } else
+#endif
     if (reserved) {
         for (size_t i = 0; i < graph->branch_limit; ++i) {
             if (graph->branches[i].enabled && graph->branches[i].source == index) {
@@ -330,6 +387,9 @@ typedef enum {
     LOCAL_LEGACY_PROFILE,
     LOCAL_CONFIGURED_PROFILE,
     LOCAL_MANAGED_BRANCH_STORAGE,
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    LOCAL_PICO25_FIXTURE,
+#endif
 } local_profile_kind;
 
 static gridpico_result init_local_graph(gridpico_patch_graph *graph, const gridpico_local_registry *registry,
@@ -341,7 +401,12 @@ static gridpico_result init_local_graph(gridpico_patch_graph *graph, const gridp
         return GRIDPICO_INVALID;
     }
     const bool configured = kind != LOCAL_LEGACY_PROFILE;
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    const bool pico25_fixture = kind == LOCAL_PICO25_FIXTURE;
+    const bool managed_storage = kind == LOCAL_MANAGED_BRANCH_STORAGE || pico25_fixture;
+#else
     const bool managed_storage = kind == LOCAL_MANAGED_BRANCH_STORAGE;
+#endif
     if (managed_storage) {
         if (profile.raw_branch_limit != 0) {
             return GRIDPICO_INVALID;
@@ -379,12 +444,25 @@ static gridpico_result init_local_graph(gridpico_patch_graph *graph, const gridp
         return GRIDPICO_INVALID;
     }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (pico25_fixture) {
+        for (size_t i = 0; i < registry->inventory.port_count; ++i) {
+            if (registry->port_capabilities[i] == GRIDPICO_LOCAL_PORT_RAW) {
+                return GRIDPICO_INVALID;
+            }
+        }
+    }
+#endif
+
     limits.branches = profile.managed_branch_limit + profile.raw_branch_limit;
     const gridpico_result result = init_graph(graph, &registry->inventory, deliver_note, delivery_context, limits);
     if (result == GRIDPICO_OK) {
         graph->deliver_raw = deliver_raw;
         graph->local_profile = profile;
         graph->native_virtual_cable = registry->native_virtual_cable;
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+        graph->pico25_fixture = pico25_fixture;
+#endif
         memcpy(graph->port_capabilities, registry->port_capabilities,
                graph->inventory.port_count * sizeof graph->port_capabilities[0]);
     }
@@ -430,6 +508,20 @@ gridpico_result gridpico_patch_graph_init_local_managed_storage(
     return init_local_graph(graph, registry, *profile, deliver_note, deliver_raw, delivery_context,
                             LOCAL_MANAGED_BRANCH_STORAGE);
 }
+
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+gridpico_result gridpico_patch_graph_init_local_pico25_fixture(
+    gridpico_patch_graph *graph, const gridpico_local_registry *registry,
+    const gridpico_local_profile *profile, gridpico_deliver_note_fn deliver_note,
+    gridpico_local_deliver_raw_fn deliver_raw, void *delivery_context)
+{
+    if (profile == NULL) {
+        return GRIDPICO_INVALID;
+    }
+    return init_local_graph(graph, registry, *profile, deliver_note, deliver_raw, delivery_context,
+                            LOCAL_PICO25_FIXTURE);
+}
+#endif
 
 static gridpico_result append_managed_device(
     gridpico_patch_graph *graph, const gridpico_patch_device *device,
@@ -506,6 +598,11 @@ gridpico_result gridpico_patch_graph_publish_ephemeral_managed_output(
         owner.endpoint != port->id || owner.generation <= DORMANT_GENERATION) {
         return GRIDPICO_INVALID;
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph != NULL && graph->pico25_fixture) {
+        return GRIDPICO_UNAVAILABLE;
+    }
+#endif
     return append_managed_device(graph, device, port, 1, owner.generation);
 }
 
@@ -532,6 +629,11 @@ gridpico_result gridpico_patch_graph_retire_ephemeral_managed_output(
     if (graph == NULL || owner.endpoint == 0 || owner.generation <= DORMANT_GENERATION) {
         return GRIDPICO_INVALID;
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        return GRIDPICO_UNAVAILABLE;
+    }
+#endif
     gridpico_patch_inventory *inventory = &graph->inventory;
     const size_t port = port_index(inventory, owner.endpoint);
     if (port == NO_PORT || !graph->ports[port].ephemeral_managed_output ||
@@ -693,6 +795,19 @@ static gridpico_result set_route(gridpico_patch_graph *graph, const gridpico_loc
     if (!route_ports(graph, route, &source, &destination)) {
         return GRIDPICO_INVALID;
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        if (enabled == pico25_enabled(graph, source, destination)) {
+            return GRIDPICO_OK;
+        }
+        if (graph->revision == UINT64_MAX) {
+            return GRIDPICO_CAPACITY;
+        }
+        graph->desired[source] ^= pico25_slot_bit(destination);
+        ++graph->revision;
+        return GRIDPICO_OK;
+    }
+#endif
     const size_t existing = branch_index(graph, source, destination, route->mode);
     if (enabled == (existing != NO_BRANCH)) {
         return GRIDPICO_OK;
@@ -733,6 +848,11 @@ gridpico_result gridpico_patch_graph_set_local_route(void *context,
 void gridpico_patch_graph_bind_note_transform(
     gridpico_patch_graph *graph, gridpico_managed_note_transform_fn transform)
 {
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph != NULL && graph->pico25_fixture) {
+        return;
+    }
+#endif
     if (graph != NULL && graph->deliver_raw != NULL) {
         graph->transform_note = transform;
     }
@@ -746,6 +866,11 @@ static gridpico_result managed_transform_branch(const gridpico_patch_graph *grap
         route->mode != GRIDPICO_LOCAL_MANAGED || !route_ports(graph, route, &source, &destination)) {
         return GRIDPICO_INVALID;
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        return pico25_enabled(graph, source, destination) ? GRIDPICO_OK : GRIDPICO_UNAVAILABLE;
+    }
+#endif
     *index = branch_index(graph, source, destination, GRIDPICO_LOCAL_MANAGED);
     return *index == NO_BRANCH ? GRIDPICO_UNAVAILABLE : GRIDPICO_OK;
 }
@@ -760,6 +885,12 @@ gridpico_result gridpico_patch_graph_read_managed_note_transform(
     size_t index;
     const gridpico_result result = managed_transform_branch(graph, route, &index);
     if (result == GRIDPICO_OK) {
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+        if (graph->pico25_fixture) {
+            *out = (gridpico_managed_note_transform){0};
+            return GRIDPICO_OK;
+        }
+#endif
         *out = graph->branches[index].transform;
     }
     return result;
@@ -777,6 +908,12 @@ gridpico_result gridpico_patch_graph_set_managed_note_transform(
     if (branch != GRIDPICO_OK) {
         return branch;
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        return transform->transpose_semitones == 0 && transform->output_channel == 0
+            ? GRIDPICO_OK : GRIDPICO_UNAVAILABLE;
+    }
+#endif
     gridpico_managed_note_transform *current = &graph->branches[index].transform;
     if (current->transpose_semitones == transform->transpose_semitones &&
         current->output_channel == transform->output_channel) {
@@ -802,6 +939,13 @@ gridpico_result gridpico_patch_graph_check_managed_enable(
         route->mode != GRIDPICO_LOCAL_MANAGED || !route_ports(graph, route, &source, &destination)) {
         return GRIDPICO_INVALID;
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        *out = graph->revision == UINT64_MAX && !pico25_enabled(graph, source, destination)
+            ? GRIDPICO_PATCH_MANAGED_ENABLE_REVISION_EXHAUSTED : GRIDPICO_PATCH_MANAGED_ENABLE_ALLOWED;
+        return GRIDPICO_OK;
+    }
+#endif
     size_t slot;
     *out = branch_index(graph, source, destination, route->mode) == NO_BRANCH
                ? check_new_branch(graph, source, route->mode, &slot)
@@ -811,6 +955,17 @@ gridpico_result gridpico_patch_graph_check_managed_enable(
 
 static size_t enabled_branch_count(const gridpico_patch_graph *graph)
 {
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        size_t count = 0;
+        for (size_t i = 0; i < graph->inventory.port_count; ++i) {
+            for (uint32_t bits = graph->desired[i]; bits != 0; bits &= bits - UINT32_C(1)) {
+                ++count;
+            }
+        }
+        return count;
+    }
+#endif
     size_t count = 0;
     for (size_t i = 0; i < graph->branch_limit; ++i) {
         count += graph->branches[i].enabled;
@@ -827,6 +982,12 @@ gridpico_result gridpico_patch_graph_managed_storage_full(
     gridpico_patch_managed_enable_decision decision;
     const gridpico_result result = gridpico_patch_graph_check_managed_enable(graph, route, &decision);
     if (result == GRIDPICO_OK) {
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+        if (graph->pico25_fixture) {
+            *out = false;
+            return GRIDPICO_OK;
+        }
+#endif
         *out = decision == GRIDPICO_PATCH_MANAGED_ENABLE_BRANCH_LIMIT && graph->branch_limit != 0 &&
                enabled_branch_count(graph) == graph->branch_limit;
     }
@@ -842,6 +1003,18 @@ gridpico_result gridpico_patch_graph_read_local_route(void *context, const gridp
         !route_ports(graph, route, &source, &destination)) {
         return GRIDPICO_INVALID;
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        gridpico_patch_graph_branch branch = pico25_branch(source, destination);
+        branch.enabled = pico25_enabled(graph, source, destination);
+        *out = (gridpico_local_route_status){
+            .revision = graph->revision,
+            .state = branch_active(graph, &branch) ? GRIDPICO_PATCH_ROUTE_ACTIVE
+                   : branch.enabled ? GRIDPICO_PATCH_ROUTE_PENDING : GRIDPICO_PATCH_ROUTE_OFF,
+        };
+        return GRIDPICO_OK;
+    }
+#endif
     const size_t index = branch_index(graph, source, destination, route->mode);
     gridpico_patch_route_state state = GRIDPICO_PATCH_ROUTE_OFF;
     if (index != NO_BRANCH) {
@@ -857,6 +1030,24 @@ gridpico_result gridpico_patch_graph_read_graph(void *context, gridpico_patch_gr
     if (graph == NULL || out == NULL) {
         return GRIDPICO_INVALID;
     }
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        if (enabled_branch_count(graph) > GRIDPICO_PATCH_MAX_BRANCHES) {
+            return GRIDPICO_CAPACITY;
+        }
+        *out = (gridpico_patch_graph_state){.revision = graph->revision, .inventory = graph->inventory};
+        size_t cursor = 0;
+        gridpico_patch_graph_branch branch;
+        while (pico25_next_branch(graph, &cursor, &branch)) {
+            out->branches[out->branch_count++] = (gridpico_patch_branch){
+                .source = graph->inventory.ports[branch.source].id,
+                .destination = graph->inventory.ports[branch.destination].id,
+                .state = branch_active(graph, &branch) ? GRIDPICO_PATCH_ROUTE_ACTIVE : GRIDPICO_PATCH_ROUTE_PENDING,
+            };
+        }
+        return GRIDPICO_OK;
+    }
+#endif
     *out = (gridpico_patch_graph_state){.revision = graph->revision, .inventory = graph->inventory};
     for (size_t i = 0; i < graph->branch_limit; ++i) {
         const gridpico_patch_graph_branch *branch = &graph->branches[i];
@@ -886,6 +1077,18 @@ static void read_local_registry(const gridpico_patch_graph *graph, gridpico_loca
            graph->inventory.port_count * sizeof graph->port_capabilities[0]);
 }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+gridpico_result gridpico_patch_graph_copy_local_registry(
+    const gridpico_patch_graph *graph, gridpico_local_registry *out)
+{
+    if (graph == NULL || graph->deliver_raw == NULL || out == NULL) {
+        return GRIDPICO_INVALID;
+    }
+    read_local_registry(graph, out);
+    return GRIDPICO_OK;
+}
+#endif
+
 static gridpico_local_enabled_route read_enabled_route(
     const gridpico_patch_graph *graph, const gridpico_patch_graph_branch *branch)
 {
@@ -906,6 +1109,21 @@ gridpico_result gridpico_patch_graph_read_local_state(void *context, gridpico_lo
         return GRIDPICO_INVALID;
     }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        if (enabled_branch_count(graph) > GRIDPICO_PATCH_MAX_BRANCHES) {
+            return GRIDPICO_CAPACITY;
+        }
+        *out = (gridpico_local_graph_state){.revision = graph->revision};
+        read_local_registry(graph, &out->registry);
+        size_t cursor = 0;
+        gridpico_patch_graph_branch branch;
+        while (pico25_next_branch(graph, &cursor, &branch)) {
+            out->routes[out->route_count++] = read_enabled_route(graph, &branch);
+        }
+        return GRIDPICO_OK;
+    }
+#endif
     *out = (gridpico_local_graph_state){.revision = graph->revision};
     read_local_registry(graph, &out->registry);
     for (size_t i = 0; i < graph->branch_limit; ++i) {
@@ -949,6 +1167,22 @@ static bool next_enabled_route(const gridpico_patch_graph *graph,
                                const gridpico_local_enabled_route *previous,
                                gridpico_local_enabled_route *out)
 {
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        size_t cursor = 0;
+        gridpico_patch_graph_branch branch;
+        bool found = false;
+        while (pico25_next_branch(graph, &cursor, &branch)) {
+            const gridpico_local_enabled_route candidate = read_enabled_route(graph, &branch);
+            if ((previous == NULL || route_precedes(previous->route, candidate.route)) &&
+                (!found || route_precedes(candidate.route, out->route))) {
+                *out = candidate;
+                found = true;
+            }
+        }
+        return found;
+    }
+#endif
     bool found = false;
     for (size_t i = 0; i < graph->branch_limit; ++i) {
         const gridpico_patch_graph_branch *branch = &graph->branches[i];
@@ -1113,8 +1347,40 @@ static bool branch_equal(const gridpico_patch_graph_branch *a, const gridpico_pa
            a->transform.output_channel == b->transform.output_channel;
 }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+static bool valid_pico25_shadow(const gridpico_patch_graph *live, const gridpico_patch_graph *staged)
+{
+    if (staged->revision == live->revision && memcmp(live->desired, staged->desired, sizeof live->desired) != 0) {
+        return false;
+    }
+    const size_t ports = live->inventory.port_count;
+    uint32_t eligible_outputs = 0;
+    for (size_t destination = 0; destination < ports; ++destination) {
+        if (port_accepts(live, destination, GRIDPICO_PATCH_OUTPUT, GRIDPICO_LOCAL_MANAGED)) {
+            eligible_outputs |= pico25_slot_bit(destination);
+        }
+    }
+    for (size_t source = 0; source < GRIDPICO_PATCH_MAX_PORTS; ++source) {
+        const uint32_t allowed = source < ports &&
+            port_accepts(live, source, GRIDPICO_PATCH_INPUT, GRIDPICO_LOCAL_MANAGED) ? eligible_outputs : 0;
+        if ((staged->desired[source] & ~allowed) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 static bool valid_shadow_routes(const gridpico_patch_graph *live, const gridpico_patch_graph *staged)
 {
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (live->pico25_fixture != staged->pico25_fixture) {
+        return false;
+    }
+    if (live->pico25_fixture) {
+        return valid_pico25_shadow(live, staged);
+    }
+#endif
     size_t managed = 0, raw = 0;
     size_t managed_fanout[GRIDPICO_PATCH_MAX_PORTS] = {0};
     for (size_t i = 0; i < staged->branch_limit; ++i) {
@@ -1170,6 +1436,11 @@ gridpico_result gridpico_patch_graph_publish_route_shadow(
         return GRIDPICO_INVALID;
     }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (live->pico25_fixture) {
+        memcpy(live->desired, staged->desired, sizeof live->desired);
+    } else
+#endif
     memcpy(live->branches, staged->branches, sizeof live->branches);
     live->revision = staged->revision;
     gridpico_patch_graph_discard_route_shadow(live, shadow);
@@ -1191,6 +1462,29 @@ gridpico_result gridpico_patch_graph_submit_note(void *context, const gridpico_i
         return GRIDPICO_UNAVAILABLE;
     }
 
+#ifdef GRIDPICO_PICO25_HOST_FIXTURE
+    if (graph->pico25_fixture) {
+        gridpico_result result = GRIDPICO_OK;
+        for (size_t output = 0; output < graph->inventory.port_count; ++output) {
+            if (!pico25_enabled(graph, source, output)) {
+                continue;
+            }
+            const gridpico_patch_graph_branch branch = pico25_branch(source, output);
+            if (!branch_active(graph, &branch)) {
+                continue;
+            }
+            const gridpico_note_delivery delivery = {
+                .source = input->source,
+                .destination = {graph->inventory.ports[output].id, graph->ports[output].generation},
+                .note = input->note,
+            };
+            if (graph->deliver(graph->delivery_context, &delivery) != GRIDPICO_OK) {
+                result = GRIDPICO_UNAVAILABLE;
+            }
+        }
+        return result;
+    }
+#endif
     gridpico_result result = GRIDPICO_OK;
     for (size_t i = 0; i < graph->branch_limit; ++i) {
         const gridpico_patch_graph_branch *branch = &graph->branches[i];

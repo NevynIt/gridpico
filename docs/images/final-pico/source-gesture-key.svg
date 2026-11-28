@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" role="img" aria-labelledby="title desc">
+  <title id="title">Physical controls in source; hardware gestures unverified</title>
+  <desc id="desc">Three source-defined physical control sequences, with neutral boxes and arrows that do not depict lights or successful results. Patch: tap a mapped cell and wait for committed readback. Audition: in Arrange tap and release Audition pad 0x23, choose a Track for a connected output, make a fresh hold of pad 0x23, then release or press Stop. Panic: in Patch hold Shift, make a fresh Record press, then read panic status. No physical gesture was witnessed in the mounted run.</desc>
+  <defs>
+    <style>
+      text { font-family: Arial, Helvetica, sans-serif; fill: #eef3f7; }
+      .title { font-size: 30px; font-weight: 700; }
+      .subtitle { font-size: 17px; fill: #c5d0da; }
+      .row { fill: #17222c; stroke: #556575; stroke-width: 2; }
+      .tag { fill: #263746; stroke: #8aa0b3; stroke-width: 1.5; }
+      .step { fill: #202f3b; stroke: #90a4b7; stroke-width: 1.5; }
+      .label { font-size: 18px; font-weight: 700; }
+      .small { font-size: 15px; fill: #c5d0da; }
+      .arrow { stroke: #90a4b7; stroke-width: 3; fill: none; }
+    </style>
+    <marker id="arrowhead" markerWidth="10" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 Z" fill="#90a4b7"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="600" rx="18" fill="#101820"/>
+  <text x="36" y="48" class="title">Physical controls in source · hardware gestures unverified</text>
+  <text x="36" y="78" class="subtitle">Order and labels follow the installed-image source. Boxes do not show LEDs or claim a successful result.</text>
+
+  <rect x="28" y="105" width="1144" height="132" rx="14" class="row"/>
+  <rect x="48" y="144" width="130" height="52" rx="9" class="tag"/>
+  <text x="113" y="176" text-anchor="middle" class="label">PATCH</text>
+  <rect x="220" y="144" width="220" height="52" rx="9" class="step"/>
+  <text x="330" y="176" text-anchor="middle" class="label">Mapped cell</text>
+  <path d="M452 170 H495" class="arrow" marker-end="url(#arrowhead)"/>
+  <rect x="510" y="144" width="180" height="52" rx="9" class="step"/>
+  <text x="600" y="176" text-anchor="middle" class="label">Tap once</text>
+  <path d="M702 170 H745" class="arrow" marker-end="url(#arrowhead)"/>
+  <rect x="760" y="135" width="370" height="70" rx="9" class="step"/>
+  <text x="945" y="165" text-anchor="middle" class="label">Wait for committed</text>
+  <text x="945" y="188" text-anchor="middle" class="label">readback</text>
+
+  <rect x="28" y="252" width="1144" height="156" rx="14" class="row"/>
+  <rect x="48" y="304" width="130" height="52" rx="9" class="tag"/>
+  <text x="113" y="336" text-anchor="middle" class="label">ARRANGE</text>
+  <rect x="202" y="285" width="230" height="88" rx="9" class="step"/>
+  <text x="317" y="317" text-anchor="middle" class="label">Audition 0x23</text>
+  <text x="317" y="342" text-anchor="middle" class="small">tap and release</text>
+  <path d="M444 329 H468" class="arrow" marker-end="url(#arrowhead)"/>
+  <rect x="482" y="285" width="220" height="88" rx="9" class="step"/>
+  <text x="592" y="317" text-anchor="middle" class="label">Choose Track</text>
+  <text x="592" y="342" text-anchor="middle" class="small">connected output</text>
+  <path d="M714 329 H738" class="arrow" marker-end="url(#arrowhead)"/>
+  <rect x="752" y="285" width="180" height="88" rx="9" class="step"/>
+  <text x="842" y="317" text-anchor="middle" class="label">Fresh hold</text>
+  <text x="842" y="342" text-anchor="middle" class="small">Audition 0x23</text>
+  <path d="M944 329 H968" class="arrow" marker-end="url(#arrowhead)"/>
+  <rect x="982" y="285" width="168" height="88" rx="9" class="step"/>
+  <text x="1066" y="317" text-anchor="middle" class="label">Release</text>
+  <text x="1066" y="342" text-anchor="middle" class="small">or Stop</text>
+
+  <rect x="28" y="423" width="1144" height="132" rx="14" class="row"/>
+  <rect x="48" y="463" width="130" height="52" rx="9" class="tag"/>
+  <text x="113" y="495" text-anchor="middle" class="label">PATCH</text>
+  <rect x="220" y="463" width="180" height="52" rx="9" class="step"/>
+  <text x="310" y="495" text-anchor="middle" class="label">Hold Shift</text>
+  <path d="M412 489 H450" class="arrow" marker-end="url(#arrowhead)"/>
+  <rect x="465" y="463" width="250" height="52" rx="9" class="step"/>
+  <text x="590" y="495" text-anchor="middle" class="label">Fresh Record press</text>
+  <path d="M727 489 H765" class="arrow" marker-end="url(#arrowhead)"/>
+  <rect x="780" y="455" width="350" height="68" rx="9" class="step"/>
+  <text x="955" y="484" text-anchor="middle" class="label">Read `panic status`</text>
+  <text x="955" y="506" text-anchor="middle" class="small">no physical witness in this run</text>
+</svg>

@@ -1337,8 +1337,7 @@ static gridpico_result validate_routing_metadata(
     const gridpico_local_registry *registry = &metadata->graph.registry;
     const gridpico_patch_inventory *inventory = &registry->inventory;
     if (inventory->device_count > GRIDPICO_PATCH_MAX_DEVICES ||
-        inventory->port_count > GRIDPICO_PATCH_MAX_PORTS ||
-        metadata->graph.enabled_count > GRIDPICO_PATCH_MAX_BRANCHES)
+        inventory->port_count > GRIDPICO_PATCH_MAX_PORTS)
         return GRIDPICO_CAPACITY;
 
     for (size_t i = 0; i < inventory->device_count; ++i) {
@@ -1367,6 +1366,35 @@ static gridpico_result validate_routing_metadata(
             if (inventory->ports[j].id == port->id) return GRIDPICO_INVALID;
         }
     }
+
+    /* Selected pages can represent every eligible visible directed pair.
+     * Bound the count by the validated roster and mode capabilities, not the
+     * fixed legacy route-vector extent. The nested scan is at most 36 x 36.
+     */
+    size_t eligible_pairs = 0;
+    for (size_t source_index = 0; source_index < inventory->port_count;
+         ++source_index) {
+        const gridpico_patch_port *source = &inventory->ports[source_index];
+        const gridpico_local_port_capability source_capability =
+            registry->port_capabilities[source_index];
+        if (source->direction != GRIDPICO_PATCH_INPUT ||
+            (source_capability != GRIDPICO_LOCAL_PORT_RAW &&
+             (source_capability != GRIDPICO_LOCAL_PORT_MANAGED ||
+              !source->patch_eligible)))
+            continue;
+        for (size_t destination_index = 0;
+             destination_index < inventory->port_count; ++destination_index) {
+            const gridpico_patch_port *destination =
+                &inventory->ports[destination_index];
+            if (destination->direction != GRIDPICO_PATCH_OUTPUT ||
+                registry->port_capabilities[destination_index] != source_capability ||
+                (source_capability == GRIDPICO_LOCAL_PORT_MANAGED &&
+                 !destination->patch_eligible))
+                continue;
+            ++eligible_pairs;
+        }
+    }
+    if (metadata->graph.enabled_count > eligible_pairs) return GRIDPICO_INVALID;
     return GRIDPICO_OK;
 }
 
@@ -2251,7 +2279,16 @@ static gridpico_result execute_forwarding(gridpico_cli_frontend *frontend,
 }
 
 enum {
-    CLI_PANIC_RESPONSE_BYTES = 1692,
+    CLI_PANIC_RESPONSE_BYTES =
+#if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE && \
+    defined(PICO_RP2040) && PICO_RP2040 && \
+    defined(GRIDPICO_RP2040_MATRIX_CLI) && \
+    defined(GRIDPICO_RP2040_PICO7_NORMAL) && \
+    !defined(GRIDPICO_RP2040_PROGRAM_CHANGE_BENCH)
+        45 * GRIDPICO_PATCH_MAX_PORTS + 36,
+#else
+        1692,
+#endif
     CLI_PANIC_RESPONSE_RECORDS = 38
 };
 
@@ -2259,6 +2296,17 @@ _Static_assert(GRIDPICO_PATCH_MAX_PORTS <= 36,
                "M1a Panic transcript bound assumes at most 36 outputs");
 _Static_assert(GRIDPICO_PATCH_MAX_PORTS * 45 + 36 <= CLI_PANIC_RESPONSE_BYTES,
                "M1a Panic transcript must fit before admission");
+#if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE && \
+    defined(PICO_RP2040) && PICO_RP2040 && \
+    defined(GRIDPICO_RP2040_MATRIX_CLI) && \
+    defined(GRIDPICO_RP2040_PICO7_NORMAL) && \
+    !defined(GRIDPICO_RP2040_PROGRAM_CHANGE_BENCH)
+_Static_assert(CLI_PANIC_RESPONSE_BYTES == 891,
+               "Normal Pico7 Panic response staging is fixed at 891 bytes");
+#else
+_Static_assert(CLI_PANIC_RESPONSE_BYTES == 1692,
+               "Other profiles retain their Panic response staging");
+#endif
 _Static_assert(GRIDPICO_PATCH_MAX_PORTS + 2 <= CLI_PANIC_RESPONSE_RECORDS,
                "M1a Panic transcript record bound is too small");
 
@@ -2423,10 +2471,21 @@ static gridpico_result execute_panic(gridpico_cli_frontend *frontend,
         /* Keep the no-provider path out of the staged-reply frame. */
         if (frontend->read_panic == NULL || frontend->apply_panic == NULL ||
             frontend->panic_scratch == NULL) return GRIDPICO_UNAVAILABLE;
+#if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE && \
+    defined(PICO_RP2040) && PICO_RP2040 && \
+    defined(GRIDPICO_RP2040_MATRIX_CLI) && \
+    defined(GRIDPICO_RP2040_PICO7_NORMAL) && \
+    !defined(GRIDPICO_RP2040_PROGRAM_CHANGE_BENCH)
+        /* Acceptance is acknowledged by the ordinary executor reply; status
+         * remains available separately through the bounded report formatter. */
+        return frontend->apply_panic(frontend->musical_control_context,
+                                     frontend->panic_scratch);
+#else
         const gridpico_result result =
             read_or_start_panic(frontend, true, write, context);
         *response_emitted = result == GRIDPICO_OK;
         return result;
+#endif
     }
     if (strcmp(line, "panic status") == 0) {
         /* Status only needs the reader and its caller-owned report. */
