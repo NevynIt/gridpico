@@ -2,7 +2,13 @@
 
 This candidate addresses J351 on the normal Pico7 profile. The exact [firmware source commit](https://github.com/NevynIt/gridpico/tree/672d4a17f1310de3a9689caf850b039716d0e892) is on `release/pico-j351`. It contains precisely the 261 [source files](source-inputs.sha256) used for the candidate. The parent is the exact `f17dde01` firmware source replay. [Review the firmware diff](https://github.com/NevynIt/gridpico/compare/ed22d15...672d4a1).
 
-Reviewed changes place Computer MIDI In and Out in available Patch slots and require a visible source and destination for new Computer-input Auto routes. Cable 0 remains musical and cable 1 remains APC Panel/LED. A current LED transfer can settle after delayed host MIDI reads without replaying stale native notes. The mounted pages explain port roles. Plain Pico CDC commands produce human replies, and a command-local `-m` requests the structured reply. Portable sticky Machine/Human transcripts were verified unchanged. The mounted Diagnostics plain terminal is compatible. Its existing native graphical Routing parser remains limited.
+Reviewed changes place Computer MIDI In and Out in available Patch slots and require a visible source and destination for new Computer-input Auto routes. Cable 0 remains musical and cable 1 remains APC Panel/LED. A current LED transfer can settle after delayed host MIDI reads without replaying stale native notes. The mounted pages explain port roles. Plain Pico CDC commands produce human replies, and a command-local `-m` requests the structured reply. Portable sticky Machine/Human transcripts were verified unchanged. For native USB CDC, use the plain Web Serial terminal in Diagnostics. Enter bare commands for readable replies or `routing -m` to see the structured records in the terminal.
+
+## Known Diagnostics limitation
+
+The mounted `DIAG.HTM` is byte-identical to the predecessor. Its graphical Routing panel sends bare commands over direct Web Serial and expects Machine replies. This candidate defaults those commands to Human replies. The panel is therefore incompatible with this candidate's native CDC path. The unchanged parser also assumes an echoed command, a terminating prompt and at most 13 routes.
+
+There is no verified direct Web Serial adapter for this candidate. Appending `-m` manually works in the Pico CDC fixture. A graphical adapter would also need to identify the selected CLI provider and handle its framing and route pages. The USB VID/PID and the chooser do not distinguish the old and new CLI. No adapter is included in `84f2b72d`.
 
 ## Reproduce the build
 
