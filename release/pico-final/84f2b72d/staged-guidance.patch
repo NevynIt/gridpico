@@ -1,0 +1,43 @@
+--- a/INDEX.HTM
++++ b/INDEX.HTM
+@@ -3257,7 +3257,9 @@
+     } else if (trustedLan) {
+       guide.textContent = "This trusted-LAN server provides WebSocket MIDI for Keybed TX, Panel TX and LED RX. To use another trusted-LAN server, open its APC URL in your browser’s address bar.";
+     } else if (!providers.includes("websocket")) {
+-      guide.textContent = "Choose system MIDI outputs for TX and an input for LED RX.";
++      guide.textContent = location.protocol === "file:" && /\/INDEX\.HTM$/i.test(location.pathname)
++        ? "Pico USB: Keybed TX uses the first pair (Keybed). Panel TX and LED RX use the second pair (Panel). For TX choose system MIDI outputs. For RX choose system MIDI inputs. System names and list order can vary."
++        : "Choose system MIDI outputs for TX and an input for LED RX.";
+     } else if (capabilities?.actions.cli === false || adapter.capabilityStatus === "unavailable") {
+       guide.textContent = "Choose a transport for each role. Use the suggested router port or enter an authorized port ID.";
+     } else {
+--- a/FM.HTM
++++ b/FM.HTM
+@@ -842,6 +842,7 @@
+           <div class="actions"><button type="button" id="midi-access">Allow Web MIDI</button></div>
+           <label for="web-port">System MIDI input</label>
+           <select id="web-port"></select>
++          <p id="pico-midi-guide" hidden>For FM RX, choose the system MIDI input for the first Pico USB pair (Keybed). LED RX uses the second pair (Panel). System names and list order can vary.</p>
+         </div>
+         <div class="actions">
+           <button type="submit" id="connect">Connect</button>
+@@ -1033,6 +1034,7 @@
+       "FM Instrument publication could not be verified." : "FM Instrument is not published by this router.";
+   }
+   byId("web-choice").hidden = !webMidi;
++  byId("pico-midi-guide").hidden = !(webMidi && location.protocol === "file:" && /\/FM\.HTM$/i.test(location.pathname));
+   if (webMidi) {
+     const selected = webPort.value;
+     const available = adapter.listMidiPorts("receive");
+--- a/VERSION.TXT
++++ b/VERSION.TXT
+@@ -1,7 +1,7 @@
+ gridpico-assets 1
+ checkout-base 4e7424265c8dd095d9e74d6de2b1392e09562361
+ sha256 HOME.HTM a6318fcf51b997dadceb2ba4d94325e80f2c21c8602de8b341972cd32386ef98
+-sha256 INDEX.HTM 5fa5328c169a114b5150b5d0e98621dfe0f1494a6e33e522928ddeba1cc3e313
++sha256 INDEX.HTM 1c662570f2f00cd78e981e33eba518425d9773504c480c6fb54adec6d1ffbfdd
+ sha256 DIAG.HTM 5f8280b5269c23ef59f12e4aa421a450d2fac10148005872e69a3a9af34fc6b3
+-sha256 FM.HTM e212974da81b90bb15bca1bea1d66f201a08e49d2acec1172eb3e3c0e5ba26da
++sha256 FM.HTM 1f0903b2024aa7001ed420616d3d781de1437ecc462f919f50498c042872df63
+ sha256 MANUAL.HTM 718d654c388d4eafedbb155e79837a9b42669e0ac5d9141235db87586cc78108
