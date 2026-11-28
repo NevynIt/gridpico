@@ -18,7 +18,7 @@ A later read-only observer captured a fresh CC123 job at 16:26:59.525 UTC. It re
 
 In a separate hands-on check on Circuit Tracks, the operator heard a note start, switched its route Off, and heard the sound continue after Note Off. Physical Panic then stopped that sound. The operator reported that MicroFreak continued sounding after CC123. These are listening observations without an exact clock time, raw button trace, or audio recording.
 
-A one-time bench recovery sent explicit Note Off for every key on all 16 channels to MicroFreak alone. All 2,048 packets had matching USB completions. The owner restored and verified the original route set, placements, roles, and Auto reasons. This recovery was driven from the host. The installed Panic action sends CC123.
+A one-time bench recovery sent explicit Note Off for every key on all 16 channels to MicroFreak alone. All 2,048 packets had matching USB completions. The owner restored and verified the original route set, placements, roles, and Auto reasons. The operator then confirmed that the MicroFreak went quiet. This recovery was driven from the host. The installed Panic action sends CC123. The next candidate will combine CC123 and the explicit Note Off sweep in one activation.
 
 The post-reboot mounted run reproduced the browser result. The FM and Web APC MIDI ports opened, but OUT3 stayed unavailable and the browser received no LED feedback. No Panel gesture, Keybed note or FM audio was verified. Both bench windows closed and the volume unmounted with matching media and routing readbacks.
 
