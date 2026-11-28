@@ -1,0 +1,67 @@
+diff --git a/app/pack_pico_usb_drive.py b/app/pack_pico_usb_drive.py
+index f71820a..ce97426 100644
+--- a/app/pack_pico_usb_drive.py
++++ b/app/pack_pico_usb_drive.py
+@@ -14,18 +14,27 @@ LABEL = b"GRIDPICO   "
+ VOLUME_ID = 0x4E742426
+ DOS_DATE = (20 << 9) | (1 << 5) | 1  # 2000-01-01
+ HTML_NAMES = ("HOME.HTM", "INDEX.HTM", "DIAG.HTM", "FM.HTM")
+-VERSION_SHA = "a6c5b1c68f1cd16735b2752cf3f17ac86d88a6ce4122961979f1b30005144ab5"
++APPROVED_VERSIONS = {
++    # Retained 4e74242 media and 4e74242 with published Shift eeac09d9.
++    "a6c5b1c68f1cd16735b2752cf3f17ac86d88a6ce4122961979f1b30005144ab5": HTML_NAMES,
++    "10357941570542abe48b6073a9791328089db55e16baa2bd9cf821ac554601b0": HTML_NAMES,
++    # The same Shift tools with the approved, self-contained Pico manual.
++    "6faf14e6e1dab5441445bd2a5fa9ee7de4635dcf323ed81bf6b8d223cf500b07": (*HTML_NAMES, "MANUAL.HTM"),
++}
+ 
+ 
+ def load_assets(stage):
+     version = (stage / "VERSION.TXT").read_bytes()
+-    if hashlib.sha256(version).hexdigest() != VERSION_SHA:
+-        raise ValueError("VERSION.TXT does not match published 4e74242 assets")
++    names = APPROVED_VERSIONS.get(hashlib.sha256(version).hexdigest())
++    if names is None:
++        raise ValueError("VERSION.TXT does not match an approved offline bundle")
+     records = version.decode("ascii").splitlines()[2:]
+-    if len(records) != len(HTML_NAMES):
+-        raise ValueError("VERSION.TXT does not list the four pinned pages")
++    if len(records) != len(names):
++        raise ValueError("VERSION.TXT does not list the pinned pages")
++    if "MANUAL.HTM" not in names and (stage / "MANUAL.HTM").exists():
++        raise ValueError("MANUAL.HTM is not part of the approved bundle")
+     assets = {}
+-    for name, line in zip(HTML_NAMES, records):
++    for name, line in zip(names, records):
+         algorithm, filename, expected = line.split()
+         if (algorithm, filename) != ("sha256", name):
+             raise ValueError(f"Missing pinned SHA-256 record for {name}")
+diff --git a/platform/rp2040/router/CMakeLists.txt b/platform/rp2040/router/CMakeLists.txt
+index 0387ccd..752cd06 100644
+--- a/platform/rp2040/router/CMakeLists.txt
++++ b/platform/rp2040/router/CMakeLists.txt
+@@ -88,12 +88,22 @@ if(GRIDPICO_RP2040_READONLY_USB_DRIVE)
+     if(NOT GRIDPICO_RP2040_PICO7_NORMAL)
+         message(FATAL_ERROR "The read-only USB drive requires the normal Pico7 profile.")
+     endif()
+-    set(GRIDPICO_RP2040_USB_DRIVE_ASSET_DIR "" CACHE PATH "Exact staged 4e74242 offline assets")
++    set(GRIDPICO_RP2040_USB_DRIVE_ASSET_DIR "" CACHE PATH "Exact staged approved offline assets")
+     if(NOT GRIDPICO_RP2040_USB_DRIVE_ASSET_DIR)
+         message(FATAL_ERROR "Set GRIDPICO_RP2040_USB_DRIVE_ASSET_DIR to the pinned staged assets.")
+     endif()
++    set(asset_names HOME.HTM INDEX.HTM DIAG.HTM FM.HTM VERSION.TXT)
++    set(asset_manifest "${GRIDPICO_RP2040_USB_DRIVE_ASSET_DIR}/VERSION.TXT")
++    if(EXISTS "${asset_manifest}")
++        # Reconfigure when the manifest selects a different asset set.
++        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${asset_manifest}")
++        file(STRINGS "${asset_manifest}" manual_record REGEX "^sha256 MANUAL[.]HTM ")
++        if(manual_record)
++            list(APPEND asset_names MANUAL.HTM)
++        endif()
++    endif()
+     set(asset_inputs)
+-    foreach(asset IN ITEMS HOME.HTM INDEX.HTM DIAG.HTM FM.HTM VERSION.TXT)
++    foreach(asset IN LISTS asset_names)
+         set(input "${GRIDPICO_RP2040_USB_DRIVE_ASSET_DIR}/${asset}")
+         if(NOT EXISTS "${input}")
+             message(FATAL_ERROR "Missing pinned asset ${input}")

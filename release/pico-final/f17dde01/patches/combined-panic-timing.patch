@@ -1,0 +1,827 @@
+diff --git a/app/rp2040_panic.c b/app/rp2040_panic.c
+index 3d9300e..39e07fd 100644
+--- a/app/rp2040_panic.c
++++ b/app/rp2040_panic.c
+@@ -2,14 +2,18 @@
+ 
+ #include <string.h>
+ 
+-enum { CHANNELS = 16, ATTEMPTS_PER_PASS = 8 };
++enum {
++    CHANNELS = 16, KEYS = 128, EVENTS_PER_OUTPUT = CHANNELS * (KEYS + 1),
++    ATTEMPTS_PER_PASS = 8
++};
+ 
+ static bool same_path(const gridpico_pico_panic_path *a, const gridpico_pico_panic_path *b)
+ {
+     return a->output.endpoint == b->output.endpoint && a->output.generation == b->output.generation &&
+         a->lifetime == b->lifetime && a->configuration == b->configuration && a->index == b->index &&
+         a->address == b->address && a->interface_number == b->interface_number &&
+-        a->endpoint == b->endpoint && a->cable == b->cable && a->peer == b->peer;
++        a->endpoint == b->endpoint && a->cable == b->cable && a->peer == b->peer &&
++        a->batch_events == b->batch_events;
+ }
+ 
+ gridpico_result gridpico_pico_panic_start(gridpico_pico_panic *panic,
+@@ -25,6 +29,7 @@ gridpico_result gridpico_pico_panic_start(gridpico_pico_panic *panic,
+         const gridpico_patch_port *port = &inventory->ports[i];
+         gridpico_pico_panic_path path;
+         if (port->direction != GRIDPICO_PATCH_OUTPUT || !resolve(port->id, &path)) continue;
++        if (path.batch_events == 0 || path.batch_events > GRIDPICO_PICO_PANIC_BATCH) return GRIDPICO_INVALID;
+         if (count == GRIDPICO_PICO_PANIC_OUTPUTS) return GRIDPICO_CAPACITY;
+         size_t slot = count++;
+         while (slot != 0 && panic->snapshot[slot - 1].output.endpoint > path.output.endpoint) {
+@@ -39,7 +44,7 @@ gridpico_result gridpico_pico_panic_start(gridpico_pico_panic *panic,
+     memcpy(panic->paths, panic->snapshot, count * sizeof panic->paths[0]);
+     for (size_t i = 0; i < count; ++i) {
+         panic->report.outputs[i] = (gridpico_panic_output){
+-            .output = panic->paths[i].output, .requested_count = CHANNELS,
++            .output = panic->paths[i].output, .requested_count = EVENTS_PER_OUTPUT,
+             .state = GRIDPICO_PANIC_OUTPUT_PENDING,
+         };
+     }
+@@ -50,17 +55,40 @@ gridpico_result gridpico_pico_panic_start(gridpico_pico_panic *panic,
+     panic->pending = (uint8_t)count;
+     panic->report.count = count;
+     panic->report.state = count != 0 ? GRIDPICO_PANIC_STAGE_RUNNING : GRIDPICO_PANIC_STAGE_COMPLETE;
+-    *out = panic->report;
++    gridpico_pico_panic_cc123_report(panic, out);
+     return GRIDPICO_OK;
+ }
+ 
++void gridpico_pico_panic_cc123_report(const gridpico_pico_panic *panic, gridpico_panic_stage_report *out)
++{
++    *out = panic->report;
++    if (out->state == GRIDPICO_PANIC_STAGE_NONE) return;
++    bool pending = false;
++    bool cancelled = false;
++    for (size_t i = 0; i < out->count; ++i) {
++        gridpico_panic_output *output = &out->outputs[i];
++        output->requested_count = CHANNELS;
++        if (output->accepted_count >= CHANNELS) {
++            output->accepted_count = CHANNELS;
++            output->state = GRIDPICO_PANIC_OUTPUT_COMPLETE;
++        } else if (output->state == GRIDPICO_PANIC_OUTPUT_UNCONFIRMED) {
++            output->accepted_count = 0;
++        }
++        pending |= output->state == GRIDPICO_PANIC_OUTPUT_PENDING;
++        cancelled |= output->state == GRIDPICO_PANIC_OUTPUT_CANCELLED;
++    }
++    if (pending) out->state = GRIDPICO_PANIC_STAGE_RUNNING;
++    else if (cancelled && out->state == GRIDPICO_PANIC_STAGE_CANCELLED) return;
++    else out->state = GRIDPICO_PANIC_STAGE_COMPLETE;
++}
++
+ void gridpico_pico_panic_cancel(gridpico_pico_panic *panic)
+ {
+     if (panic->report.state != GRIDPICO_PANIC_STAGE_RUNNING) return;
+     for (size_t i = 0; i < panic->report.count; ++i) {
+         if (panic->report.outputs[i].state == GRIDPICO_PANIC_OUTPUT_PENDING)
+             panic->report.outputs[i].state = GRIDPICO_PANIC_OUTPUT_CANCELLED;
+-        panic->issued[i] = false;
++        panic->issued[i] = 0;
+     }
+     panic->pending = 0;
+     panic->report.state = GRIDPICO_PANIC_STAGE_CANCELLED;
+@@ -69,9 +97,8 @@ void gridpico_pico_panic_cancel(gridpico_pico_panic *panic)
+ static void finish_row(gridpico_pico_panic *panic, size_t row, gridpico_panic_output_state state)
+ {
+     gridpico_panic_output *output = &panic->report.outputs[row];
+-    if (state == GRIDPICO_PANIC_OUTPUT_UNCONFIRMED) output->accepted_count = 0;
+     output->state = state;
+-    panic->issued[row] = false;
++    panic->issued[row] = 0;
+     if (--panic->pending == 0) panic->report.state = GRIDPICO_PANIC_STAGE_COMPLETE;
+ }
+ 
+@@ -82,13 +109,45 @@ void gridpico_pico_panic_complete(gridpico_pico_panic *panic,
+     if (panic->report.state != GRIDPICO_PANIC_STAGE_RUNNING || ticket.job != panic->job ||
+         index >= panic->report.count || !panic->issued[index]) return;
+     gridpico_panic_output *output = &panic->report.outputs[index];
+-    if (ticket.channel != output->accepted_count) return;
+-    panic->issued[index] = false;
+-    if (!exact) finish_row(panic, index, GRIDPICO_PANIC_OUTPUT_UNCONFIRMED);
+-    else if (++output->accepted_count == output->requested_count)
++    if (ticket.first != output->accepted_count || ticket.count != panic->issued[index]) return;
++    panic->issued[index] = 0;
++    if (!exact) {
++        finish_row(panic, index, GRIDPICO_PANIC_OUTPUT_UNCONFIRMED);
++        return;
++    }
++    output->accepted_count += ticket.count;
++    if (output->accepted_count == output->requested_count)
+         finish_row(panic, index, GRIDPICO_PANIC_OUTPUT_COMPLETE);
+ }
+ 
++static bool sibling_precedes(const gridpico_pico_panic *panic, size_t row)
++{
++    const gridpico_panic_output *output = &panic->report.outputs[row];
++    for (size_t i = 0; i < panic->report.count; ++i) {
++        if (panic->paths[i].index == panic->paths[row].index &&
++            panic->report.outputs[i].state == GRIDPICO_PANIC_OUTPUT_PENDING &&
++            panic->report.outputs[i].accepted_count < output->accepted_count) return true;
++    }
++    return false;
++}
++
++void gridpico_pico_panic_pack(gridpico_pico_packet *packets, uint8_t cable, gridpico_pico_panic_ticket ticket)
++{
++    for (unsigned i = 0; i < ticket.count; ++i) {
++        const unsigned ordinal = ticket.first + i;
++        if (ordinal < CHANNELS) {
++            packets[i] = (gridpico_pico_packet){{
++                (uint8_t)((cable << 4) | 0x0bu), (uint8_t)(0xb0u + ordinal), 123, 0,
++            }};
++        } else {
++            const unsigned note = ordinal - CHANNELS;
++            packets[i] = (gridpico_pico_packet){{
++                (uint8_t)((cable << 4) | 0x08u), (uint8_t)(0x80u + note / KEYS), (uint8_t)(note % KEYS), 0,
++            }};
++        }
++    }
++}
++
+ void gridpico_pico_panic_service(gridpico_pico_panic *panic,
+     gridpico_pico_panic_resolve_fn resolve, gridpico_pico_panic_send_fn send)
+ {
+@@ -107,17 +166,18 @@ void gridpico_pico_panic_service(gridpico_pico_panic *panic,
+             continue;
+         }
+         if (panic->issued[index]) continue;
++        if (sibling_precedes(panic, index)) continue;
+ 
++        const unsigned first = output->accepted_count;
++        const unsigned remaining = EVENTS_PER_OUTPUT - first;
+         const gridpico_pico_panic_ticket ticket = {
+-            .job = panic->job, .row = (uint8_t)index, .channel = (uint8_t)output->accepted_count,
++            .job = panic->job, .row = (uint8_t)index, .first = (uint16_t)first,
++            .count = (uint8_t)(remaining < path->batch_events ? remaining : path->batch_events),
+         };
+-        const gridpico_pico_packet packet = {{
+-            (uint8_t)((path->cable << 4) | 0x0bu), (uint8_t)(0xb0u + ticket.channel), 123, 0,
+-        }};
+-        const gridpico_pico_panic_submit result = send(path, &packet, ticket);
++        const gridpico_pico_panic_submit result = send(path, ticket);
+         if (result == GRIDPICO_PICO_PANIC_DEFER) continue;
+         ++attempts;
+-        if (result == GRIDPICO_PICO_PANIC_ISSUED) panic->issued[index] = true;
++        if (result == GRIDPICO_PICO_PANIC_ISSUED) panic->issued[index] = ticket.count;
+         else finish_row(panic, index, GRIDPICO_PANIC_OUTPUT_REFUSED);
+     }
+ }
+diff --git a/app/rp2040_panic.h b/app/rp2040_panic.h
+index 0aece7f..420d92c 100644
+--- a/app/rp2040_panic.h
++++ b/app/rp2040_panic.h
+@@ -5,16 +5,18 @@
+ 
+ enum { GRIDPICO_PICO_PANIC_OUTPUTS = GRIDPICO_PICO_USB_CABLE_GROUPS + 1 };
+ enum { GRIDPICO_PICO_PANIC_NATIVE = UINT8_MAX };
++enum { GRIDPICO_PICO_PANIC_BATCH = 16, GRIDPICO_PICO_PANIC_NATIVE_BATCH = 15 };
+ 
+ typedef struct {
+     gridpico_connection output;
+     uint32_t lifetime, configuration;
+-    uint8_t index, address, interface_number, endpoint, cable, peer;
++    uint8_t index, address, interface_number, endpoint, cable, peer, batch_events;
+ } gridpico_pico_panic_path;
+ 
+ typedef struct {
+     uint32_t job;
+-    uint8_t row, channel;
++    uint16_t first;
++    uint8_t row, count;
+ } gridpico_pico_panic_ticket;
+ 
+ typedef enum {
+@@ -25,13 +27,14 @@ typedef enum {
+ 
+ typedef bool (*gridpico_pico_panic_resolve_fn)(gridpico_port_id, gridpico_pico_panic_path *);
+ typedef gridpico_pico_panic_submit (*gridpico_pico_panic_send_fn)(
+-    const gridpico_pico_panic_path *, const gridpico_pico_packet *, gridpico_pico_panic_ticket);
++    const gridpico_pico_panic_path *, gridpico_pico_panic_ticket);
+ 
+ typedef struct {
++    /* Private combined-job totals. CDC reads the separate CC123 projection. */
+     gridpico_panic_stage_report report;
+     gridpico_pico_panic_path paths[GRIDPICO_PICO_PANIC_OUTPUTS];
+     gridpico_pico_panic_path snapshot[GRIDPICO_PICO_PANIC_OUTPUTS];
+-    bool issued[GRIDPICO_PICO_PANIC_OUTPUTS];
++    uint8_t issued[GRIDPICO_PICO_PANIC_OUTPUTS];
+     uint32_t job, caller, bus_epoch;
+     uint8_t cursor, pending;
+ } gridpico_pico_panic;
+@@ -39,9 +42,11 @@ typedef struct {
+ gridpico_result gridpico_pico_panic_start(gridpico_pico_panic *panic,
+     uint32_t caller, uint32_t bus_epoch, const gridpico_patch_inventory *inventory,
+     gridpico_pico_panic_resolve_fn resolve, gridpico_panic_stage_report *out);
++void gridpico_pico_panic_cc123_report(const gridpico_pico_panic *panic, gridpico_panic_stage_report *out);
+ void gridpico_pico_panic_cancel(gridpico_pico_panic *panic);
+ void gridpico_pico_panic_service(gridpico_pico_panic *panic,
+     gridpico_pico_panic_resolve_fn resolve, gridpico_pico_panic_send_fn send);
++void gridpico_pico_panic_pack(gridpico_pico_packet *packets, uint8_t cable, gridpico_pico_panic_ticket ticket);
+ void gridpico_pico_panic_complete(gridpico_pico_panic *panic,
+     gridpico_pico_panic_ticket ticket, bool exact);
+ 
+diff --git a/app/rp2040_router.c b/app/rp2040_router.c
+index c836fbc..591a2a1 100644
+--- a/app/rp2040_router.c
++++ b/app/rp2040_router.c
+@@ -147,6 +147,9 @@ static gridpico_pico_peer output_peer(const gridpico_pico_router *router, gridpi
+ static gridpico_result deliver_note(void *context, const gridpico_note_delivery *delivery)
+ {
+     gridpico_pico_router *router = context;
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    if (router->panic_suspended) return GRIDPICO_UNAVAILABLE;
++#endif
+     const gridpico_connection destination = delivery->destination;
+     const gridpico_pico_peer peer = output_peer(router, destination.endpoint);
+     if (peer == GRIDPICO_PICO_PEERS || !router->attached[peer] ||
+@@ -282,6 +285,9 @@ static gridpico_result audition_request(void *context, gridpico_port_id destinat
+         cancel_audition(router);
+         return GRIDPICO_OK;
+     }
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    if (router->panic_suspended) return GRIDPICO_UNAVAILABLE;
++#endif
+     const gridpico_pico_peer sink = output_peer(router, destination);
+     if (sink == GRIDPICO_PICO_PEERS) return GRIDPICO_INVALID;
+     if (audition->destination != 0 || audition->source_generation == UINT32_MAX ||
+@@ -306,6 +312,20 @@ static gridpico_result audition_request(void *context, gridpico_port_id destinat
+     return result;
+ }
+ 
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++void gridpico_pico_router_panic_suspend(gridpico_pico_router *router, uint32_t issued_peers)
++{
++    _Static_assert(GRIDPICO_PICO_PEERS <= 32, "Panic peer mask covers every ordinary queue");
++    router->panic_suspended = true;
++    for (gridpico_pico_peer peer = GRIDPICO_PICO_WEB; peer < GRIDPICO_PICO_PEERS; ++peer) {
++        gridpico_pico_queue *queue = &router->notes[note_queue_index(peer)];
++        /* An accepted ordinary transfer still settles against this exact head. */
++        queue->count = queue->count != 0 && (issued_peers & (UINT32_C(1) << peer)) != 0;
++    }
++    cancel_audition(router);
++}
++#endif
++
+ static void advance_audition(gridpico_pico_router *router)
+ {
+     gridpico_pico_audition *audition = &router->audition;
+@@ -545,6 +565,9 @@ void gridpico_pico_router_commit_keys_mode(gridpico_pico_router *router, bool ke
+ 
+ bool gridpico_pico_router_queue_keys_packet(gridpico_pico_router *router, const gridpico_pico_packet *packet)
+ {
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    if (router->panic_suspended) return false;
++#endif
+     if (!router->keys_mode || router->keys_cutover || !router->native_output_ready) return false;
+     gridpico_pico_queue *queue = &router->notes[note_queue_index(GRIDPICO_PICO_WEB)];
+     if (queue->count == GRIDPICO_PICO_QUEUE_SIZE) return false;
+@@ -1504,6 +1527,9 @@ gridpico_result gridpico_pico_router_receive(
+         return gridpico_apc_frontend_receive(&router->panels[peer], &message);
+ #endif
+     }
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    if (router->panic_suspended) return GRIDPICO_UNAVAILABLE;
++#endif
+     const gridpico_ingress_note note = {
+ #ifdef GRIDPICO_RP2040_KEYS_BENCH
+         .source = {managed_inputs[peer == GRIDPICO_PICO_APC ? 0u : cable == 0 ? 1u : 2u],
+diff --git a/app/rp2040_router.h b/app/rp2040_router.h
+index dbd81ca..6f10b6b 100644
+--- a/app/rp2040_router.h
++++ b/app/rp2040_router.h
+@@ -135,6 +135,9 @@ struct gridpico_pico_router {
+     bool attached[GRIDPICO_PICO_PEERS];
+     uint32_t generation[GRIDPICO_PICO_PEERS];
+     gridpico_pico_queue notes[GRIDPICO_PICO_PEERS - 1];
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    bool panic_suspended;
++#endif
+ #ifndef GRIDPICO_RP2040_PATCHBAY_BENCH
+     gridpico_pico_packet led;
+     bool led_pending[2];
+@@ -204,6 +207,9 @@ bool gridpico_pico_router_can_program_change(
+ const gridpico_pico_packet *gridpico_pico_router_note(
+     const gridpico_pico_router *router, gridpico_pico_peer peer);
+ void gridpico_pico_router_note_sent(gridpico_pico_router *router, gridpico_pico_peer peer);
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++void gridpico_pico_router_panic_suspend(gridpico_pico_router *router, uint32_t issued_peers);
++#endif
+ const gridpico_pico_packet *gridpico_pico_router_led(
+     const gridpico_pico_router *router, gridpico_pico_peer peer);
+ void gridpico_pico_router_led_sent(gridpico_pico_router *router, gridpico_pico_peer peer);
+diff --git a/app/tests/run_pico7_two_hub_admission.sh b/app/tests/run_pico7_two_hub_admission.sh
+index e388021..b26ff27 100755
+--- a/app/tests/run_pico7_two_hub_admission.sh
++++ b/app/tests/run_pico7_two_hub_admission.sh
+@@ -44,8 +44,8 @@ Path(sys.argv[1]).write_text("\n".join([
+     span("void tuh_umount_cb(", "\n#endif\n\n#ifdef GRIDPICO_PICO_GENERIC_MIDI\nstatic uint8_t endpoint_cables("),
+     span("static uint8_t endpoint_cables(", "\n#endif"),
+     span("void tuh_midi_descriptor_cb(", "#ifdef GRIDPICO_RP2040_HCD_TRACE\nbool __real_midih_xfer_cb("),
+-    span("static bool current_musical_flight(", "\n#else\nbool __wrap_midih_xfer_cb("),
+-    span("static bool submit_host_packet(", "\n#else\nvoid tuh_midi_tx_cb("),
++    span("static bool current_host_musical_owner(", "\n#else\nbool __wrap_midih_xfer_cb("),
++    span("static bool host_out_current(", "\n#else\nvoid tuh_midi_tx_cb("),
+     span("static void receive(gridpico_pico_peer", "#ifdef GRIDPICO_PICO_GENERIC_MIDI\nstatic void service_host"),
+     # Only the loop/USB FIFO seam is supplied by the host. The demux body
+     # comes verbatim from the production host foreground loop.
+diff --git a/platform/rp2040/router/firmware.c b/platform/rp2040/router/firmware.c
+index c6dbf23..edb9712 100644
+--- a/platform/rp2040/router/firmware.c
++++ b/platform/rp2040/router/firmware.c
+@@ -13,6 +13,9 @@
+ #include "pio_usb.h"
+ #include "tusb.h"
+ #include "device/usbd_pvt.h"
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++#include "host/usbh_pvt.h"
++#endif
+ #include <string.h>
+ 
+ #ifdef GRIDPICO_RP2040_FLASH_ROUTER
+@@ -117,6 +120,8 @@ typedef struct {
+     uint8_t next_cable;
+ #ifdef GRIDPICO_RP2040_PANIC_CC123
+     gridpico_pico_panic_ticket panic_ticket;
++    gridpico_pico_packet panic_packets[GRIDPICO_PICO_PANIC_BATCH];
++    bool panic_yield;
+ #endif
+ #endif
+ } host_interface;
+@@ -131,6 +136,9 @@ static gridpico_cdc_cli cdc_cli;
+ static gridpico_cli_frontend cli;
+ #ifdef GRIDPICO_RP2040_PANIC_CC123
+ static gridpico_pico_panic pico_panic;
++#ifdef GRIDPICO_RP2040_BENCH_TRACE
++static uint64_t panic_accepted_us, panic_terminal_us;
++#endif
+ static gridpico_panic_stage_report panic_reply;
+ static uint32_t panic_cdc_generation;
+ typedef enum { PICO_PANIC_OWNER_NONE, PICO_PANIC_OWNER_CDC, PICO_PANIC_OWNER_PANEL } pico_panic_owner_kind;
+@@ -148,6 +156,7 @@ static bool physical_panic_record_down;
+ static bool physical_panic_record_claimed;
+ static gridpico_result start_physical_panic(void *panel_context);
+ static void check_pico_panic_owner(void);
++static void cancel_pico_panic(void);
+ static gridpico_result read_pico_panic(void *context, gridpico_panic_stage_report *out);
+ static gridpico_result start_pico_panic(void *context, gridpico_panic_stage_report *out);
+ static void finish_pico_panic(gridpico_pico_panic_ticket ticket, bool exact);
+@@ -177,6 +186,9 @@ typedef struct {
+     char name[GRIDPICO_PATCH_NAME_BYTES];
+     uint32_t lifetime;
+     uint8_t input_endpoint, input_cables, output_cables;
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    uint8_t panic_batch_events;
++#endif
+     bool supported;
+     bool examined;
+     bool verified;
+@@ -265,6 +277,8 @@ static struct {
+     native_out_kind kind;
+ #ifdef GRIDPICO_RP2040_PANIC_CC123
+     gridpico_pico_panic_ticket panic_ticket;
++    gridpico_pico_packet panic_packets[GRIDPICO_PICO_PANIC_NATIVE_BATCH];
++    bool panic_yield;
+ #endif
+ } native_out;
+ #else
+@@ -393,6 +407,37 @@ static uint8_t snapshot_pio(trace_row *rows)
+ enum { EXTRA_SNAPSHOT_ROWS = 0 };
+ #endif
+ 
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++enum { PANIC_TRACE_ROWS = 3 };
++
++static void fill_panic_time(trace_row *row, char kind, uint64_t value)
++{
++    row->kind = kind;
++    for (size_t i = sizeof row->bytes; i != 0; --i) {
++        row->bytes[i - 1] = (uint8_t)value;
++        value >>= 8;
++    }
++    row->index = (uint8_t)value;
++}
++
++static void snapshot_panic_timing(trace_row *rows)
++{
++    const gridpico_panic_stage_report *report = &pico_panic.report;
++    uint8_t completed = 0;
++    for (size_t i = 0; i < report->count; ++i)
++        completed += report->outputs[i].state == GRIDPICO_PANIC_OUTPUT_COMPLETE;
++
++    const uint32_t job = pico_panic.job;
++    const uint8_t summary[] = {
++        (uint8_t)(job >> 24), (uint8_t)(job >> 16), (uint8_t)(job >> 8), (uint8_t)job,
++        (uint8_t)report->state, (uint8_t)report->count, completed,
++    };
++    fill_row(&rows[0], 'Y', 0, summary, sizeof summary);
++    fill_panic_time(&rows[1], 'X', panic_accepted_us);
++    fill_panic_time(&rows[2], 'Z', panic_terminal_us);
++}
++#endif
++
+ static void start_trace(void)
+ {
+     const gridpico_route_snapshot pad = gridpico_pico_router_pad_status(&router);
+@@ -401,7 +446,12 @@ static void start_trace(void)
+ #else
+     const uint8_t state[] = {pad.enabled, pad.active, apc_interface, synth_interface};
+ #endif
+-    const unsigned history_limit = TRACE_ROWS - EXTRA_SNAPSHOT_ROWS - 1;
++    unsigned history_limit = TRACE_ROWS - EXTRA_SNAPSHOT_ROWS - 1;
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    _Static_assert(TRACE_ROWS >= EXTRA_SNAPSHOT_ROWS + 1 + PANIC_TRACE_ROWS,
++                   "Panic timing must fit in the TRACE snapshot");
++    if (pico_panic.job != 0) history_limit -= PANIC_TRACE_ROWS;
++#endif
+     const unsigned history = trace_count < history_limit ? trace_count : history_limit;
+     for (unsigned i = 0; i < history; ++i) {
+         trace_snapshot[i] = trace_rows[(trace_head + TRACE_ROWS - history + i) % TRACE_ROWS];
+@@ -410,6 +460,12 @@ static void start_trace(void)
+     fill_row(&trace_snapshot[count++], 'S', 0, state, sizeof(state));
+ #ifdef GRIDPICO_RP2040_PIO_DIAGNOSTICS
+     count += snapshot_pio(&trace_snapshot[count]);
++#endif
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    if (pico_panic.job != 0) {
++        snapshot_panic_timing(&trace_snapshot[count]);
++        count += PANIC_TRACE_ROWS;
++    }
+ #endif
+     trace_cursor = 0;
+     trace_remaining = (uint8_t)(count + 1);
+@@ -666,7 +722,7 @@ static _Noreturn void request_bootsel(void)
+ static void reset_cdc_requests(void)
+ {
+ #ifdef GRIDPICO_RP2040_PANIC_CC123
+-    if (pico_panic_owner.kind == PICO_PANIC_OWNER_CDC) gridpico_pico_panic_cancel(&pico_panic);
++    if (pico_panic_owner.kind == PICO_PANIC_OWNER_CDC) cancel_pico_panic();
+     if (panic_cdc_generation != UINT32_MAX) ++panic_cdc_generation;
+ #endif
+ #ifdef GRIDPICO_RP2040_MATRIX_CLI
+@@ -2269,6 +2325,10 @@ static void retire_host_interface(uint8_t index, bool fault)
+         itf->out_generation = 0;
+     }
+     itf->out_lifetime = 0;
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    observations[index].panic_batch_events = 0;
++    itf->panic_yield = false;
++#endif
+     itf->faulted |= fault;
+     if (binding != NULL) {
+         for (unsigned cable = 0; cable < cable_span(&binding->identity); ++cable) {
+@@ -2444,6 +2504,10 @@ void tuh_midi_descriptor_cb(uint8_t index, const tuh_midi_descriptor_cb_t *descr
+                 observations[index] = (midi_observation){
+                     .supported = true, .input_cables = rx, .output_cables = tx,
+                     .input_endpoint = have_rx ? descriptor->desc_epin->bEndpointAddress : 0,
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++                    .panic_batch_events = have_tx ?
++                        tu_edpt_packet_size(descriptor->desc_epout) / GRIDPICO_PICO_PACKET_BYTES : 0,
++#endif
+                 };
+             }
+         }
+@@ -2577,8 +2641,11 @@ bool __wrap_midih_xfer_cb(uint8_t address, uint8_t endpoint, xfer_result_t resul
+             panic_flight ? current_host_musical_owner(matched) :
+ #endif
+             current_musical_flight(matched);
+-        const bool complete = current && handled && result == XFER_RESULT_SUCCESS &&
+-            transferred == GRIDPICO_PICO_PACKET_BYTES;
++        unsigned expected = GRIDPICO_PICO_PACKET_BYTES;
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++        if (panic_flight) expected *= itf->panic_ticket.count;
++#endif
++        const bool complete = current && handled && result == XFER_RESULT_SUCCESS && transferred == expected;
+         const uint8_t values[] = {address, endpoint, (uint8_t)result, (uint8_t)(transferred >> 24),
+                                   (uint8_t)(transferred >> 16), (uint8_t)(transferred >> 8), (uint8_t)transferred};
+         add_trace('H', matched, values, sizeof(values));
+@@ -2594,6 +2661,7 @@ bool __wrap_midih_xfer_cb(uint8_t address, uint8_t endpoint, xfer_result_t resul
+         }
+ #ifdef GRIDPICO_RP2040_PANIC_CC123
+         if (panic_flight) {
++            itf->panic_yield = complete;
+             finish_pico_panic(itf->panic_ticket, complete);
+             itf->panic_ticket.job = 0;
+         } else
+@@ -2676,10 +2744,14 @@ bool __wrap_midid_xfer_cb(uint8_t root, uint8_t endpoint, xfer_result_t result,
+     const bool owned = native_epoch_current() && !tud_suspended() && native_endpoint_quiet() &&
+         native_out.generation == router.generation[GRIDPICO_PICO_WEB] &&
+         native_event_state >= NATIVE_EVENT_SEEN;
++    const native_out_kind kind = native_out.kind;
++    unsigned expected = GRIDPICO_PICO_PACKET_BYTES;
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    if (kind == NATIVE_OUT_PANIC) expected *= native_out.panic_ticket.count;
++#endif
+     const bool complete = owned && native_event_state == NATIVE_EVENT_SEEN &&
+         native_event_result == result && native_event_length == transferred &&
+-        handled && result == XFER_RESULT_SUCCESS && transferred == GRIDPICO_PICO_PACKET_BYTES;
+-    const native_out_kind kind = native_out.kind;
++        handled && result == XFER_RESULT_SUCCESS && transferred == expected;
+     if (owned) {
+         native_event_state = NATIVE_EVENT_IDLE;
+         native_out.kind = NATIVE_OUT_IDLE;
+@@ -2689,6 +2761,7 @@ bool __wrap_midid_xfer_cb(uint8_t root, uint8_t endpoint, xfer_result_t result,
+ 
+ #ifdef GRIDPICO_RP2040_PANIC_CC123
+     if (kind == NATIVE_OUT_PANIC) {
++        native_out.panic_yield = complete;
+         finish_pico_panic(native_out.panic_ticket, complete);
+         if (complete) return handled;
+     }
+@@ -2734,10 +2807,9 @@ void tuh_midi_tx_cb(uint8_t index, uint32_t transferred)
+     (void)transferred;
+ }
+ 
+-static bool submit_host_packet(uint8_t index, gridpico_pico_peer owner, const gridpico_pico_packet *packet,
+-                               uint8_t cable)
++static bool host_out_current(uint8_t index, gridpico_pico_peer owner, uint8_t cable)
+ {
+-    host_interface *itf = &interfaces[index];
++    const host_interface *itf = &interfaces[index];
+     if (itf->busy || !eligible_interface(index) || cable >= itf->tx_cables ||
+         (owner == GRIDPICO_PICO_APC ? router.physical_feedback_generation == 0 : !router.attached[owner])) {
+         return false;
+@@ -2753,13 +2825,17 @@ static bool submit_host_packet(uint8_t index, gridpico_pico_peer owner, const gr
+         restore_interrupts(irq);
+         if (!drained) return false;
+     }
+-    itf->in_flight = *packet;
+-    itf->in_flight.bytes[0] = (uint8_t)((packet->bytes[0] & 0x0fu) | ((unsigned)cable << 4));
++    return true;
++}
++
++static bool submit_host_transfer(uint8_t index, gridpico_pico_peer owner, uint8_t *bytes, uint16_t length)
++{
++    host_interface *itf = &interfaces[index];
+     tuh_xfer_t transfer = {
+         .daddr = itf->device_address,
+         .ep_addr = host_endpoints_out[index],
+-        .buflen = sizeof(itf->in_flight.bytes),
+-        .buffer = itf->in_flight.bytes,
++        .buflen = length,
++        .buffer = bytes,
+     };
+     /* A refused claim cannot leave bytes in TinyUSB's class FIFO. */
+     if (!tuh_edpt_xfer(&transfer)) return false;
+@@ -2768,14 +2844,27 @@ static bool submit_host_packet(uint8_t index, gridpico_pico_peer owner, const gr
+ #endif
+     itf->out_owner = owner;
+     itf->out_generation = router.generation[owner];
+-    itf->out_lifetime = lifetime;
++    itf->out_lifetime = observations[index].lifetime;
+     itf->busy = true;
+     itf->deadline = time_us_64() + TX_TIMEOUT_US;
+     return true;
+ }
+ 
++static bool submit_host_packet(uint8_t index, gridpico_pico_peer owner, const gridpico_pico_packet *packet,
++                               uint8_t cable)
++{
++    if (!host_out_current(index, owner, cable)) return false;
++    host_interface *itf = &interfaces[index];
++    itf->in_flight = *packet;
++    itf->in_flight.bytes[0] = (uint8_t)((packet->bytes[0] & 0x0fu) | ((unsigned)cable << 4));
++    return submit_host_transfer(index, owner, itf->in_flight.bytes, sizeof itf->in_flight.bytes);
++}
++
+ static bool service_musical_out(uint8_t index, const discovered_device *binding)
+ {
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    if (pico_panic.report.state == GRIDPICO_PANIC_STAGE_RUNNING) return false;
++#endif
+     host_interface *itf = &interfaces[index];
+     const unsigned span = cable_span(&binding->identity);
+     for (unsigned offset = 0; offset < span; ++offset) {
+@@ -3050,20 +3139,16 @@ static void service_native_epoch(void)
+     if (configured) gridpico_pico_router_attach(&router, GRIDPICO_PICO_WEB, true);
+ }
+ 
+-static bool submit_native_packet(const gridpico_pico_packet *packet, native_out_kind kind)
++static bool submit_native_transfer(uint8_t *bytes, uint16_t length, native_out_kind kind)
+ {
+-    native_out.packet = *packet;
+-    /* No MIDI class FIFO writes or refresh bypasses on this endpoint. The
+-     * same-core deadline and four-byte direct submission own one flight.
+-     */
++    /* The existing direct endpoint lease owns this single flight. */
+     const uint32_t irq = save_and_disable_interrupts();
+     bool accepted = false;
+     if (native_epoch_current() && !tud_suspended() &&
+         (native_out_started || !tud_task_event_ready()) && native_endpoint_quiet() &&
+         usbd_edpt_claim(DEVICE_ROOT, GRIDPICO_NATIVE_MIDI_IN_EP)) {
+         native_event_state = NATIVE_EVENT_ARMED;
+-        accepted = usbd_edpt_xfer(DEVICE_ROOT, GRIDPICO_NATIVE_MIDI_IN_EP, native_out.packet.bytes,
+-                                 GRIDPICO_PICO_PACKET_BYTES, false);
++        accepted = usbd_edpt_xfer(DEVICE_ROOT, GRIDPICO_NATIVE_MIDI_IN_EP, bytes, length, false);
+         if (accepted) {
+             native_out.generation = router.generation[GRIDPICO_PICO_WEB];
+             native_out.kind = kind;
+@@ -3077,6 +3162,12 @@ static bool submit_native_packet(const gridpico_pico_packet *packet, native_out_
+     return accepted;
+ }
+ 
++static bool submit_native_packet(const gridpico_pico_packet *packet, native_out_kind kind)
++{
++    native_out.packet = *packet;
++    return submit_native_transfer(native_out.packet.bytes, sizeof native_out.packet.bytes, kind);
++}
++
+ #ifdef GRIDPICO_RP2040_PANIC_CC123
+ #include "panic_cc123.inc"
+ #endif
+@@ -3108,6 +3199,9 @@ static void service_native_midi(void)
+     if (router.keys_cutover || !router.native_output_ready || native_out.kind != NATIVE_OUT_IDLE) return;
+ 
+     const gridpico_pico_packet *note = gridpico_pico_router_note(&router, GRIDPICO_PICO_WEB);
++#ifdef GRIDPICO_RP2040_PANIC_CC123
++    if (pico_panic.report.state == GRIDPICO_PANIC_STAGE_RUNNING) note = NULL;
++#endif
+     if (note != NULL) {
+         if (submit_native_packet(note, NATIVE_OUT_NOTE)) {
+             add_trace('G', GRIDPICO_PICO_WEB, note->bytes, sizeof(note->bytes));
+diff --git a/platform/rp2040/router/panic_cc123.inc b/platform/rp2040/router/panic_cc123.inc
+index f745206..775e890 100644
+--- a/platform/rp2040/router/panic_cc123.inc
++++ b/platform/rp2040/router/panic_cc123.inc
+@@ -15,6 +15,21 @@ static bool same_panic_panel(const pico_panic_panel_owner *a, const pico_panic_p
+         a->address == b->address && a->interface_number == b->interface_number && a->endpoint == b->endpoint;
+ }
+ 
++static void settle_pico_panic_turn(void)
++{
++    if (pico_panic.report.state == GRIDPICO_PANIC_STAGE_RUNNING) return;
++#ifdef GRIDPICO_RP2040_BENCH_TRACE
++    if (router.panic_suspended) panic_terminal_us = time_us_64();
++#endif
++    router.panic_suspended = false;
++}
++
++static void cancel_pico_panic(void)
++{
++    gridpico_pico_panic_cancel(&pico_panic);
++    settle_pico_panic_turn();
++}
++
+ static void check_pico_panic_owner(void)
+ {
+     if (pico_panic.report.state != GRIDPICO_PANIC_STAGE_RUNNING) return;
+@@ -25,7 +40,7 @@ static void check_pico_panic_owner(void)
+         pico_panic_panel_owner current;
+         if (read_panic_panel_owner(&current) && same_panic_panel(&pico_panic_owner.panel, &current)) return;
+     }
+-    gridpico_pico_panic_cancel(&pico_panic);
++    cancel_pico_panic();
+ }
+ 
+ static bool resolve_pico_panic(gridpico_port_id id, gridpico_pico_panic_path *out)
+@@ -41,11 +56,14 @@ static bool resolve_pico_panic(gridpico_port_id id, gridpico_pico_panic_path *ou
+             graph->ports[i].generation == 0) return false;
+         const gridpico_connection output = {id, graph->ports[i].generation};
+         if (id == graph->native_virtual_cable.destination) {
+-            if (!native_epoch_current() || !router.native_output_ready || !router.attached[GRIDPICO_PICO_WEB] ||
++            if (!native_epoch_current() || tud_suspended() || !router.native_output_ready ||
++                !router.attached[GRIDPICO_PICO_WEB] ||
+                 output.generation != router.generation[GRIDPICO_PICO_WEB]) return false;
+             *out = (gridpico_pico_panic_path){
+                 .output = output, .lifetime = native_active_epoch, .configuration = native_active_configuration,
+                 .index = GRIDPICO_PICO_PANIC_NATIVE, .endpoint = GRIDPICO_NATIVE_MIDI_IN_EP, .peer = GRIDPICO_PICO_WEB,
++                /* Keep the direct batch short on the installed 64-byte EP83. */
++                .batch_events = GRIDPICO_PICO_PANIC_NATIVE_BATCH,
+             };
+             return true;
+         }
+@@ -59,6 +77,7 @@ static bool resolve_pico_panic(gridpico_port_id id, gridpico_pico_panic_path *ou
+             .output = output, .lifetime = observations[lane.index].lifetime, .index = lane.index,
+             .address = itf->device_address, .interface_number = itf->number, .endpoint = endpoint,
+             .cable = lane.cable, .peer = (uint8_t)lane.peer,
++            .batch_events = observations[lane.index].panic_batch_events,
+         };
+         return true;
+     }
+@@ -69,17 +88,43 @@ static gridpico_result read_pico_panic(void *context, gridpico_panic_stage_repor
+ {
+     if (!pico_panic_cdc_current()) return GRIDPICO_UNAVAILABLE;
+     const gridpico_pico_panic *panic = context;
+-    *out = panic->report;
++    gridpico_pico_panic_cc123_report(panic, out);
+     return GRIDPICO_OK;
+ }
+ 
++static void suspend_ordinary_for_panic(void)
++{
++#ifdef GRIDPICO_RP2040_BENCH_TRACE
++    panic_accepted_us = time_us_64();
++    panic_terminal_us = pico_panic.report.state == GRIDPICO_PANIC_STAGE_RUNNING ? 0 : panic_accepted_us;
++#endif
++    uint32_t issued_peers = 0;
++    if (native_out.kind == NATIVE_OUT_NOTE && native_epoch_current() &&
++        native_out.generation == router.generation[GRIDPICO_PICO_WEB]) {
++        const gridpico_pico_packet *head = gridpico_pico_router_note(&router, GRIDPICO_PICO_WEB);
++        if (head != NULL && memcmp(head->bytes, native_out.packet.bytes, sizeof head->bytes) == 0)
++            issued_peers |= UINT32_C(1) << GRIDPICO_PICO_WEB;
++    }
++    for (uint8_t index = 0; index < CFG_TUH_MIDI; ++index) {
++        const host_interface *itf = &interfaces[index];
++        if (itf->busy && !itf->faulted && itf->panic_ticket.job == 0 &&
++            itf->out_lifetime == observations[index].lifetime && current_musical_flight(index))
++            issued_peers |= UINT32_C(1) << itf->out_owner;
++    }
++    gridpico_pico_router_panic_suspend(&router, issued_peers);
++    router.panic_suspended = pico_panic.report.state == GRIDPICO_PANIC_STAGE_RUNNING;
++}
++
+ static gridpico_result start_pico_panic(void *context, gridpico_panic_stage_report *out)
+ {
+     check_pico_panic_owner();
+     if (!pico_panic_cdc_current()) return GRIDPICO_UNAVAILABLE;
+     const gridpico_result result = gridpico_pico_panic_start(context, panic_cdc_generation, native_bus_epoch,
+                                                            &router.graph.inventory, resolve_pico_panic, out);
+-    if (result == GRIDPICO_OK) pico_panic_owner.kind = PICO_PANIC_OWNER_CDC;
++    if (result == GRIDPICO_OK) {
++        pico_panic_owner.kind = PICO_PANIC_OWNER_CDC;
++        suspend_ordinary_for_panic();
++    }
+     return result;
+ }
+ 
+@@ -94,6 +139,7 @@ static gridpico_result start_physical_panic(void *panel_context)
+     if (result == GRIDPICO_OK) {
+         pico_panic_owner.panel = panel;
+         pico_panic_owner.kind = PICO_PANIC_OWNER_PANEL;
++        suspend_ordinary_for_panic();
+     }
+     return result;
+ }
+@@ -102,6 +148,7 @@ static void finish_pico_panic(gridpico_pico_panic_ticket ticket, bool exact)
+ {
+     check_pico_panic_owner();
+     gridpico_pico_panic_complete(&pico_panic, ticket, exact);
++    settle_pico_panic_turn();
+ }
+ 
+ static bool native_panic_ready(void)
+@@ -117,30 +164,35 @@ static bool native_panic_ready(void)
+ static bool host_panic_ready(const gridpico_pico_panic_path *path)
+ {
+     const host_interface *itf = &interfaces[path->index];
+-    if (itf->busy) return false;
+-    if (itf->out_lifetime == path->lifetime) return true;
+-    const uint32_t irq = save_and_disable_interrupts();
+-    const bool ready = !tuh_task_event_ready();
+-    restore_interrupts(irq);
+-    return ready;
++    return !itf->panic_yield &&
++        host_out_current(path->index, (gridpico_pico_peer)path->peer, path->cable) &&
++        !usbh_edpt_busy(path->address, path->endpoint);
+ }
+ 
+ static gridpico_pico_panic_submit submit_pico_panic(const gridpico_pico_panic_path *path,
+-    const gridpico_pico_packet *packet, gridpico_pico_panic_ticket ticket)
++    gridpico_pico_panic_ticket ticket)
+ {
++    const uint16_t length = ticket.count * GRIDPICO_PICO_PACKET_BYTES;
++    const gridpico_pico_packet *head;
+     if (path->index == GRIDPICO_PICO_PANIC_NATIVE) {
+-        if (!native_panic_ready()) return GRIDPICO_PICO_PANIC_DEFER;
+-        if (!submit_native_packet(packet, NATIVE_OUT_PANIC))
++        if (native_out.panic_yield || !native_panic_ready())
++            return GRIDPICO_PICO_PANIC_DEFER;
++        gridpico_pico_panic_pack(native_out.panic_packets, path->cable, ticket);
++        if (!submit_native_transfer((uint8_t *)&native_out.panic_packets, length, NATIVE_OUT_PANIC))
+             return native_panic_ready() ? GRIDPICO_PICO_PANIC_REFUSED : GRIDPICO_PICO_PANIC_DEFER;
+         native_out.panic_ticket = ticket;
+-        add_trace('G', GRIDPICO_PICO_WEB, packet->bytes, sizeof packet->bytes);
++        head = native_out.panic_packets;
+     } else {
+         if (!host_panic_ready(path)) return GRIDPICO_PICO_PANIC_DEFER;
+-        if (!submit_host_packet(path->index, (gridpico_pico_peer)path->peer, packet, path->cable))
++        host_interface *itf = &interfaces[path->index];
++        gridpico_pico_panic_pack(itf->panic_packets, path->cable, ticket);
++        itf->in_flight = itf->panic_packets[0];
++        if (!submit_host_transfer(path->index, (gridpico_pico_peer)path->peer, (uint8_t *)&itf->panic_packets, length))
+             return host_panic_ready(path) ? GRIDPICO_PICO_PANIC_REFUSED : GRIDPICO_PICO_PANIC_DEFER;
+-        interfaces[path->index].panic_ticket = ticket;
+-        add_trace('G', path->peer, packet->bytes, sizeof packet->bytes);
++        itf->panic_ticket = ticket;
++        head = itf->panic_packets;
+     }
++    add_trace('G', path->peer, head->bytes, sizeof head->bytes);
+     return GRIDPICO_PICO_PANIC_ISSUED;
+ }
+ 
+@@ -149,4 +201,13 @@ static void service_pico_panic(void)
+     if (pico_panic.report.state != GRIDPICO_PANIC_STAGE_RUNNING) return;
+     check_pico_panic_owner();
+     gridpico_pico_panic_service(&pico_panic, resolve_pico_panic, submit_pico_panic);
++    settle_pico_panic_turn();
++    /* The ordinary host and native foreground services run next. Give them
++     * a ready endpoint turn for LED work even when this pass was delayed. */
++    for (uint8_t index = 0; index < CFG_TUH_MIDI; ++index) {
++        host_interface *itf = &interfaces[index];
++        if (itf->panic_yield && !usbh_edpt_busy(itf->device_address, host_endpoints_out[index]))
++            itf->panic_yield = false;
++    }
++    native_out.panic_yield = false;
+ }

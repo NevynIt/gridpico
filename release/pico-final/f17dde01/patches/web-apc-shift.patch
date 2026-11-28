@@ -1,0 +1,104 @@
+diff --git a/web/apc/index.html b/web/apc/index.html
+index 395a555..672b67f 100644
+--- a/web/apc/index.html
++++ b/web/apc/index.html
+@@ -681,6 +681,9 @@ const octaveUp = printedButton(transport, "", "control", "Octave up", null, "Oct
+ printedButton(transport, "", "control play", "Play/Pause", 0x5b, "Play/Pause");
+ printedButton(transport, "", "control record", "Record", 0x5d, "Record");
+ const shiftButton = printedButton(transport, "", "control", "Shift", 0x62, "Shift");
++const mouseShift = Symbol("mouse Shift");
++let pendingMouseShift = null;
++shiftButton.setAttribute("aria-pressed", "false");
+ 
+ let whiteKeys = 0;
+ for (const [index, shortcut] of shortcuts.entries()) {
+@@ -817,6 +820,7 @@ function press(input, button) {
+   }
+   heldInputs.set(input, button);
+   button.dataset.held = "";
++  if (button === shiftButton) shiftButton.setAttribute("aria-pressed", "true");
+   held.count++;
+   if (held.count === 1) emitControl(button, held.note, true);
+ }
+@@ -829,10 +833,12 @@ function release(input, transmit = true) {
+   if (--held.count > 0) return;
+   heldControls.delete(button);
+   delete button.dataset.held;
++  if (button === shiftButton) shiftButton.setAttribute("aria-pressed", "false");
+   if (transmit) emitControl(button, held.note, false);
+ }
+ 
+ function releaseAll() {
++  pendingMouseShift = null;
+   for (const input of heldInputs.keys()) release(input);
+ }
+ 
+@@ -841,11 +847,22 @@ const surface = document.querySelector(".surface");
+ surface.addEventListener("pointerdown", (event) => {
+   const button = event.target.closest(".control, .key");
+   if (!button || button.disabled || event.button !== 0) return;
++  // A mouse Shift gesture acts only on the browser's completed click.
++  if (button === shiftButton && event.pointerType === "mouse") {
++    if (localPage ? localClient?.isReady("panel") : !patchView || patchView.canUseColors()) {
++      pendingMouseShift = event.pointerId;
++    }
++    return;
++  }
+   button.setPointerCapture(event.pointerId);
+   press(event.pointerId, button);
+ });
+ for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+-  document.addEventListener(type, (event) => release(event.pointerId));
++  document.addEventListener(type, (event) => {
++    if (pendingMouseShift === event.pointerId &&
++        (type !== "pointerup" || !shiftButton.contains(event.target))) pendingMouseShift = null;
++    release(event.pointerId);
++  });
+ }
+ 
+ function isActivationKey(event) {
+@@ -860,7 +877,7 @@ document.addEventListener("keydown", (event) => {
+   }
+   if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+   if (event.target.closest("input, select, textarea, [contenteditable]")) return;
+-  if (patchView?.canUseColors() && event.key === "Shift") {
++  if (event.key === "Shift" && (localPage || patchView?.canUseColors())) {
+     if (!event.repeat) press(event.code || event.key, shiftButton);
+     return;
+   }
+@@ -883,6 +900,13 @@ surface.addEventListener("focusout", (event) => {
+ // Assistive technologies can activate a button with a click and no pointer/key sequence.
+ surface.addEventListener("click", (event) => {
+   const button = event.target.closest(".control, .key");
++  if (button === shiftButton && event.pointerType === "mouse") {
++    if (pendingMouseShift !== event.pointerId) return;
++    pendingMouseShift = null;
++    if (heldInputs.has(mouseShift)) release(mouseShift);
++    else press(mouseShift, shiftButton);
++    return;
++  }
+   const routedPanelButton = localPage ? localControlRole(button) === "panel"
+     : patchView ? patchView.isPanelControl(button) : button === routePad;
+   if (routedPanelButton && (event.pointerType || event.detail > 0)) {
+@@ -2249,6 +2273,7 @@ function mountLocalMidi(adapter) {
+   }
+ 
+   function clearLocalOutput(role, transmit) {
++    if (role === "panel") pendingMouseShift = null;
+     for (const [input, button] of heldInputs) {
+       if (localControlRole(button) === role) release(input, transmit);
+     }
+diff --git a/web/apc/README.md b/web/apc/README.md
+index b45ae1e..984e94f 100644
+--- a/web/apc/README.md
++++ b/web/apc/README.md
+@@ -54,6 +54,9 @@ spans notes 48–72, and the fixed press velocity is 96. Octave buttons shift
+ the keybed locally. Cancellation, lost pointer capture, Escape and leaving
+ the page release held controls.
+ 
++Click **Shift** to hold it, click the other control, then click **Shift** again
++to release. The computer Shift key is momentary on the connected Panel.
++
+ The surface omits the **Knob Ctrl** legend. All eight knobs retain individual
+ accessible names. Drag a knob or use its arrow keys to turn it. Knob detents
+ and Sustain remain local in the production surface. The pad matrix and MIDI
